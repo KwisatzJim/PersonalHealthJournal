@@ -91,6 +91,12 @@ private struct SettingsView: View {
                     MedicationListView()
                 }
             }
+
+            Section("Backup") {
+                NavigationLink("Back Up and Restore") {
+                    BackupView()
+                }
+            }
         }
         .navigationTitle("Settings")
         .task {

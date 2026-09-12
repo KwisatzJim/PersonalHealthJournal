@@ -24,6 +24,12 @@
 		E00000000000000000000001 /* DataSourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000011 /* DataSourcesView.swift */; };
 		F00000000000000000000001 /* ReportDataEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000011 /* ReportDataEngine.swift */; };
 		F00000000000000000000002 /* PsychiatryReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000012 /* PsychiatryReportView.swift */; };
+		F00000000000000000000003 /* PCPReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000013 /* PCPReportView.swift */; };
+		F00000000000000000000004 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000014 /* Assets.xcassets */; };
+		F00000000000000000000005 /* CompleteReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000015 /* CompleteReportView.swift */; };
+		F00000000000000000000006 /* ReportPDFExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000016 /* ReportPDFExporter.swift */; };
+		F00000000000000000000007 /* BackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000017 /* BackupService.swift */; };
+		F00000000000000000000008 /* BackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000018 /* BackupView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -57,6 +63,12 @@
 		E00000000000000000000011 /* DataSourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSourcesView.swift; sourceTree = "<group>"; };
 		F00000000000000000000011 /* ReportDataEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportDataEngine.swift; sourceTree = "<group>"; };
 		F00000000000000000000012 /* PsychiatryReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PsychiatryReportView.swift; sourceTree = "<group>"; };
+		F00000000000000000000013 /* PCPReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PCPReportView.swift; sourceTree = "<group>"; };
+		F00000000000000000000014 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		F00000000000000000000015 /* CompleteReportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompleteReportView.swift; sourceTree = "<group>"; };
+		F00000000000000000000016 /* ReportPDFExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportPDFExporter.swift; sourceTree = "<group>"; };
+		F00000000000000000000017 /* BackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupService.swift; sourceTree = "<group>"; };
+		F00000000000000000000018 /* BackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -106,6 +118,12 @@
 				E00000000000000000000011 /* DataSourcesView.swift */,
 				F00000000000000000000011 /* ReportDataEngine.swift */,
 				F00000000000000000000012 /* PsychiatryReportView.swift */,
+				F00000000000000000000013 /* PCPReportView.swift */,
+				F00000000000000000000015 /* CompleteReportView.swift */,
+				F00000000000000000000016 /* ReportPDFExporter.swift */,
+				F00000000000000000000017 /* BackupService.swift */,
+				F00000000000000000000018 /* BackupView.swift */,
+				F00000000000000000000014 /* Assets.xcassets */,
 			);
 			path = PersonalHealthJournal;
 			sourceTree = "<group>";
@@ -207,6 +225,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F00000000000000000000004 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -233,6 +252,11 @@
 				E00000000000000000000001 /* DataSourcesView.swift in Sources */,
 				F00000000000000000000001 /* ReportDataEngine.swift in Sources */,
 				F00000000000000000000002 /* PsychiatryReportView.swift in Sources */,
+				F00000000000000000000003 /* PCPReportView.swift in Sources */,
+				F00000000000000000000005 /* CompleteReportView.swift in Sources */,
+				F00000000000000000000006 /* ReportPDFExporter.swift in Sources */,
+				F00000000000000000000007 /* BackupService.swift in Sources */,
+				F00000000000000000000008 /* BackupView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -343,6 +367,7 @@
 		A00000000000000000000072 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = PersonalHealthJournal/PersonalHealthJournal.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -372,6 +397,7 @@
 		A00000000000000000000073 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = PersonalHealthJournal/PersonalHealthJournal.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;

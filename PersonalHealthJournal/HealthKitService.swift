@@ -354,12 +354,12 @@ final class HealthKitService: ObservableObject {
 
     func reportSnapshot(in range: StatisticsDateRange) async -> HealthKitSnapshot? {
         guard isAvailable else { return nil }
-        let metrics = [
+        var metrics = [
             HealthMetricSummary(
                 id: "sleep",
                 section: "Sleep",
-                label: "Time Asleep",
-                value: await categoryDuration(.sleepAnalysis, in: range, asleepOnly: true)
+                label: "Average Sleep",
+                value: await sleepAverageMinutes(in: range).map(durationText)
             ),
             HealthMetricSummary(
                 id: "stateOfMind",
@@ -368,7 +368,40 @@ final class HealthKitService: ObservableObject {
                 value: await stateOfMindValue(in: range)
             )
         ]
+        metrics.append(HealthMetricSummary(
+            id: "steps",
+            section: "Activity",
+            label: "Average Daily Steps",
+            value: await dailyQuantityAverage(.stepCount, unit: .count(), in: range).map {
+                $0.formatted(.number.precision(.fractionLength(0)))
+            }
+        ))
+        metrics.append(HealthMetricSummary(
+            id: "exercise",
+            section: "Activity",
+            label: "Average Daily Exercise",
+            value: await dailyQuantityAverage(.appleExerciseTime, unit: .minute(), in: range).map(durationText)
+        ))
+        metrics.append(await reportQuantitySummary(id: "restingHR", in: range))
+        metrics.append(await reportQuantitySummary(id: "hrv", in: range))
+        metrics.append(await reportQuantitySummary(id: "weight", in: range))
         return HealthKitSnapshot(startDate: range.start, endDate: range.end, metrics: metrics)
+    }
+
+    private func reportQuantitySummary(
+        id: String,
+        in range: StatisticsDateRange
+    ) async -> HealthMetricSummary {
+        guard let definition = quantityDefinitions.first(where: { $0.id == id }) else {
+            return HealthMetricSummary(id: id, section: "Other", label: id, value: nil)
+        }
+        let number = try? await fetchQuantity(definition, in: range)
+        return HealthMetricSummary(
+            id: definition.id,
+            section: definition.section,
+            label: definition.label,
+            value: number.flatMap { $0 }.map(definition.format)
+        )
     }
 
     func loadAvailability(in range: StatisticsDateRange) async {

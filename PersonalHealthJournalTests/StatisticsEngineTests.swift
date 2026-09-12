@@ -1,4 +1,6 @@
 import HealthKit
+import CoreGraphics
+import SwiftData
 import XCTest
 @testable import PersonalHealthJournal
 
@@ -310,6 +312,96 @@ final class StatisticsEngineTests: XCTestCase {
             authorizedHealthKitSnapshot: partialSnapshot,
             calendar: calendar
         ).healthKitSummaries.isEmpty)
+    }
+
+    @MainActor
+    func testPDFExporterPaginatesLongReport() throws {
+        let items = (1...160).map {
+            ReportPDFItem(
+                title: "Observation \($0)",
+                detail: "A deliberately repeated report detail that must wrap and continue without being cut off."
+            )
+        }
+        let document = ReportPDFDocument(
+            title: "Pagination Test",
+            dateRange: "Sep 1, 2026 - Sep 30, 2026",
+            sections: [ReportPDFSection(title: "Detailed Appendix", items: items)]
+        )
+
+        let url = try ReportPDFExporter.generate(document)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pdf = CGPDFDocument(url as CFURL)
+
+        XCTAssertNotNil(pdf)
+        XCTAssertGreaterThan(pdf?.numberOfPages ?? 0, 1)
+        XCTAssertEqual(pdf?.page(at: 1)?.getBoxRect(.mediaBox).width, 612)
+        XCTAssertEqual(pdf?.page(at: 1)?.getBoxRect(.mediaBox).height, 792)
+    }
+
+    @MainActor
+    func testEncryptedBackupRestoresOriginalDevelopmentState() throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(
+            for: DailyCheckIn.self,
+            SymptomDefinition.self,
+            DailySymptomObservation.self,
+            SymptomEpisode.self,
+            SymptomChange.self,
+            Medication.self,
+            MedicationDosePeriod.self,
+            MedicationEvent.self,
+            JournalEvent.self,
+            PatientReportMarker.self,
+            configurations: configuration
+        )
+        let context = container.mainContext
+        let checkIn = DailyCheckIn(entryDate: date(year: 2026, month: 9, day: 10), notes: "Backed-up note")
+        checkIn.mood = 4
+        let symptom = SymptomDefinition(name: "Test Symptom", category: "General Physical", isBuiltIn: false, sortOrder: 0)
+        let medication = Medication(name: "Development Medication")
+        context.insert(checkIn)
+        context.insert(symptom)
+        context.insert(medication)
+        context.insert(DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: symptom.id, severity: 2))
+        context.insert(MedicationEvent(medicationID: medication.id, eventType: "lateDose", timestamp: checkIn.entryDate))
+        context.insert(PatientReportMarker(recordType: "dailyCheckIn", recordID: checkIn.id))
+        try context.save()
+
+        let original = try BackupService.capture(from: context)
+        let encrypted = try BackupService.encryptedData(for: original, password: "development-password")
+        let validated = try BackupService.decryptAndValidate(encrypted, password: "development-password")
+        XCTAssertEqual(validated.metadata.recordCount, original.metadata.recordCount)
+
+        let later = DailyCheckIn(entryDate: date(year: 2026, month: 9, day: 11), notes: "Not in backup")
+        checkIn.notes = "Changed after backup"
+        context.insert(later)
+        try context.save()
+
+        try BackupService.restore(validated, into: context)
+        let restored = try context.fetch(FetchDescriptor<DailyCheckIn>())
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertEqual(restored.first?.id, checkIn.id)
+        XCTAssertEqual(restored.first?.notes, "Backed-up note")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailySymptomObservation>()), 1)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MedicationEvent>()), 1)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PatientReportMarker>()), 1)
+    }
+
+    @MainActor
+    func testEncryptedBackupRejectsWrongPasswordAndTampering() throws {
+        let backup = HealthJournalBackup(
+            format: HealthJournalBackup.format,
+            metadata: BackupMetadata(createdAt: .now, schemaVersion: HealthJournalBackup.schemaVersion,
+                appVersion: "Test", recordCount: 0),
+            checkIns: [], symptomDefinitions: [], observations: [], episodes: [], changes: [],
+            medications: [], dosePeriods: [], medicationEvents: [], journalEvents: [], reportMarkers: []
+        )
+        let encrypted = try BackupService.encryptedData(for: backup, password: "correct-password")
+
+        XCTAssertThrowsError(try BackupService.decryptAndValidate(encrypted, password: "wrong-password"))
+        var altered = encrypted
+        altered[altered.index(before: altered.endIndex)] ^= 1
+        XCTAssertThrowsError(try BackupService.decryptAndValidate(altered, password: "correct-password"))
     }
 
     private func reportCheckIn(

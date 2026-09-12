@@ -10,18 +10,25 @@ struct ReportsView: View {
                 } label: {
                     Label("Psychiatry Report", systemImage: "brain.head.profile")
                 }
-            }
 
-            Section {
-                Text("Primary Care and Complete report previews will be added in their planned phases.")
-                    .foregroundStyle(.secondary)
+                NavigationLink {
+                    PCPReportView()
+                } label: {
+                    Label("Primary Care Report", systemImage: "stethoscope")
+                }
+
+                NavigationLink {
+                    CompleteReportView()
+                } label: {
+                    Label("Complete Report", systemImage: "doc.text.magnifyingglass")
+                }
             }
         }
         .navigationTitle("Reports")
     }
 }
 
-private enum PsychiatryReportPeriod: String, CaseIterable, Identifiable {
+enum ReportPeriod: String, CaseIterable, Identifiable {
     case last30Days
     case last90Days
     case sinceLastAppointment
@@ -52,7 +59,7 @@ struct PsychiatryReportView: View {
 
     @AppStorage("psychiatryLastAppointment") private var lastAppointmentTime = 0.0
     @StateObject private var healthKit = HealthKitService()
-    @State private var period = PsychiatryReportPeriod.last30Days
+    @State private var period = ReportPeriod.last30Days
     @State private var customStart = Calendar.autoupdatingCurrent.date(
         byAdding: .day, value: -29, to: Calendar.autoupdatingCurrent.startOfDay(for: .now)
     )!
@@ -70,6 +77,7 @@ struct PsychiatryReportView: View {
             healthSection
             medicationSection
             markedObservationsSection
+            exportSection
         }
         .navigationTitle("Psychiatry Report")
         .navigationBarTitleDisplayMode(.inline)
@@ -83,7 +91,7 @@ struct PsychiatryReportView: View {
     private var dateRangeSection: some View {
         Section {
             Picker("Report Period", selection: $period) {
-                ForEach(PsychiatryReportPeriod.allCases) { option in
+                ForEach(ReportPeriod.allCases) { option in
                     Text(option.label).tag(option)
                 }
             }
@@ -217,6 +225,14 @@ struct PsychiatryReportView: View {
         }
     }
 
+    private var exportSection: some View {
+        Section {
+            ReportPDFExportButton(document: .from(report: report, dateRange: reportDateRangeText))
+        } footer: {
+            Text("The PDF is generated locally, then opened in Apple's Share Sheet.")
+        }
+    }
+
     private var source: ReportSourceData {
         ReportSourceData(
             checkIns: checkIns,
@@ -261,6 +277,9 @@ struct PsychiatryReportView: View {
     }
 
     private var inclusiveEnd: Date { dateRange.end.addingTimeInterval(-1) }
+    private var reportDateRangeText: String {
+        "\(dateRange.start.formatted(date: .abbreviated, time: .omitted)) - \(inclusiveEnd.formatted(date: .abbreviated, time: .omitted))"
+    }
     private var refreshKey: String { "\(dateRange.start.timeIntervalSince1970)-\(dateRange.end.timeIntervalSince1970)" }
     private var lastAppointmentDate: Date {
         lastAppointmentTime == 0
