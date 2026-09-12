@@ -4,6 +4,20 @@ import SwiftUI
 struct ReportsView: View {
     var body: some View {
         List {
+            Section("Analyze") {
+                NavigationLink {
+                    AskAboutMyDataView()
+                } label: {
+                    Label("Ask About My Data", systemImage: "questionmark.bubble")
+                }
+
+                NavigationLink {
+                    AIAnalysisView()
+                } label: {
+                    Label("Analyze My Data", systemImage: "sparkles")
+                }
+            }
+
             Section("Available Reports") {
                 NavigationLink {
                     PsychiatryReportView()

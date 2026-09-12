@@ -2,12 +2,43 @@ import Foundation
 
 enum AIRequestPurpose: String, Codable, Equatable {
     case historicalNoteImport
+    case aggregateAnalysis
+    case askAboutData
 }
 
 struct HistoricalNoteAIPayload: Codable, Equatable {
     let date: String
     let originalNote: String
     let allowedSymptomNames: [String]
+}
+
+struct AIAggregateValue: Codable, Equatable, Identifiable {
+    let section: String
+    let label: String
+    let value: String
+    let sampleSize: Int?
+    let source: String
+
+    var id: String { "\(section)-\(label)-\(source)" }
+}
+
+struct AIAnalysisPayload: Codable, Equatable {
+    let period: String
+    let focus: String
+    let question: String?
+    let aggregates: [AIAggregateValue]
+
+    init(period: String, focus: String, question: String? = nil, aggregates: [AIAggregateValue]) {
+        self.period = period
+        self.focus = focus
+        self.question = question
+        self.aggregates = aggregates
+    }
+}
+
+enum AIRequestContent: Equatable {
+    case historicalNote(HistoricalNoteAIPayload)
+    case analysis(AIAnalysisPayload)
 }
 
 struct AIPrivacyDisclosure: Equatable {
@@ -20,37 +51,83 @@ struct AIPrivacyDisclosure: Equatable {
 struct AIRequestDraft: Equatable {
     let id: UUID
     let purpose: AIRequestPurpose
-    let historicalNote: HistoricalNoteAIPayload
+    let content: AIRequestContent
+
+    var historicalNote: HistoricalNoteAIPayload? {
+        guard case let .historicalNote(payload) = content else { return nil }
+        return payload
+    }
+
+    var analysis: AIAnalysisPayload? {
+        guard case let .analysis(payload) = content else { return nil }
+        return payload
+    }
+
+    var systemInstructions: String? {
+        purpose == .aggregateAnalysis || purpose == .askAboutData
+            ? AIMedicalGuardrails.systemInstructions
+            : nil
+    }
 
     var privacyDisclosure: AIPrivacyDisclosure {
-        AIPrivacyDisclosure(
-            included: ["Historical note date", "Original journal text", "Allowed symptom names"],
-            excluded: ["Other journal records", "Medication records", "Reports"],
-            journalTextIncluded: true,
-            rawAppleHealthIncluded: false
-        )
+        switch content {
+        case .historicalNote:
+            AIPrivacyDisclosure(
+                included: ["Historical note date", "Original journal text", "Allowed symptom names"],
+                excluded: ["Other journal records", "Medication records", "Reports"],
+                journalTextIncluded: true,
+                rawAppleHealthIncluded: false
+            )
+        case let .analysis(payload):
+            AIPrivacyDisclosure(
+                included: Array(Set(payload.aggregates.map(\.section))).sorted(),
+                excluded: ["Journal text", "Individual health records", "Raw Apple Health measurements"],
+                journalTextIncluded: false,
+                rawAppleHealthIncluded: false
+            )
+        }
     }
 
     var privacyPreview: String {
-        """
-        PURPOSE
-        Structure one historical note
+        switch content {
+        case let .historicalNote(payload):
+            """
+            PURPOSE
+            Structure one historical note
 
-        DATE
-        \(historicalNote.date)
+            DATE
+            \(payload.date)
 
-        ORIGINAL NOTE
-        \(historicalNote.originalNote)
+            ORIGINAL NOTE
+            \(payload.originalNote)
 
-        ALLOWED SYMPTOMS
-        \(historicalNote.allowedSymptomNames.joined(separator: ", "))
+            ALLOWED SYMPTOMS
+            \(payload.allowedSymptomNames.joined(separator: ", "))
 
-        NOT INCLUDED
-        Other journal records, medication records, reports, or raw Apple Health measurements
+            NOT INCLUDED
+            Other journal records, medication records, reports, or raw Apple Health measurements
 
-        TASK
-        Propose only symptoms explicitly stated in the note. Do not diagnose or infer causes. Mark ambiguous severity as uncertain.
-        """
+            TASK
+            Propose only symptoms explicitly stated in the note. Do not diagnose or infer causes. Mark ambiguous severity as uncertain.
+            """
+        case let .analysis(payload):
+            ([
+                "PURPOSE", payload.question == nil
+                    ? "Interpret locally calculated health summaries"
+                    : "Answer a question using selected, locally calculated health summaries",
+                "", "SYSTEM INSTRUCTIONS", AIMedicalGuardrails.systemInstructions,
+                "", "QUESTION", payload.question ?? "No question supplied",
+                "", "PERIOD", payload.period,
+                "", "FOCUS", payload.focus,
+                "", "LOCAL AGGREGATES"
+            ] + payload.aggregates.map { aggregate in
+                let sample = aggregate.sampleSize.map { " · n=\($0)" } ?? ""
+                return "[\(aggregate.source)] \(aggregate.section) — \(aggregate.label): \(aggregate.value)\(sample)"
+            } + [
+                "", "NOT INCLUDED",
+                "Journal text, individual health records, or raw Apple Health measurements"
+            ]).joined(separator: "\n")
+        }
     }
 }
 
@@ -80,12 +157,20 @@ enum AIRequestBuilder {
         return AIRequestDraft(
             id: UUID(),
             purpose: .historicalNoteImport,
-            historicalNote: HistoricalNoteAIPayload(
+            content: .historicalNote(HistoricalNoteAIPayload(
                 date: formatter.string(from: date),
                 originalNote: originalNote,
                 allowedSymptomNames: allowedSymptomNames
-            )
+            ))
         )
+    }
+
+    static func aggregateAnalysis(payload: AIAnalysisPayload) -> AIRequestDraft {
+        AIRequestDraft(id: UUID(), purpose: .aggregateAnalysis, content: .analysis(payload))
+    }
+
+    static func askAboutData(payload: AIAnalysisPayload) -> AIRequestDraft {
+        AIRequestDraft(id: UUID(), purpose: .askAboutData, content: .analysis(payload))
     }
 }
 
@@ -106,6 +191,7 @@ struct HistoricalAIProposal: Identifiable, Equatable {
 struct AIServiceResponse: Equatable {
     let requestID: UUID
     let historicalProposals: [HistoricalAIProposal]
+    let analysisText: String?
 }
 
 protocol AIService {
@@ -127,17 +213,17 @@ enum AIServiceError: LocalizedError {
 /// It receives only a user-approved request and has no persistence or HealthKit access.
 struct LocalHistoricalImportAIService: AIService {
     func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
-        guard request.draft.purpose == .historicalNoteImport else {
+        guard request.draft.purpose == .historicalNoteImport,
+              let payload = request.draft.historicalNote else {
             throw AIServiceError.unsupportedPurpose
         }
-
-        let payload = request.draft.historicalNote
         return AIServiceResponse(
             requestID: request.draft.id,
             historicalProposals: Self.proposals(
                 for: payload.originalNote,
                 supportedSymptoms: payload.allowedSymptomNames
-            )
+            ),
+            analysisText: nil
         )
     }
 

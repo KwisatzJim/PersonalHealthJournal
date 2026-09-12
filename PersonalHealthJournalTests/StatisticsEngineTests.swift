@@ -21,9 +21,9 @@ final class StatisticsEngineTests: XCTestCase {
         )
 
         XCTAssertEqual(request.purpose, .historicalNoteImport)
-        XCTAssertEqual(request.historicalNote.date, "2026-02-03")
-        XCTAssertEqual(request.historicalNote.originalNote, note)
-        XCTAssertEqual(request.historicalNote.allowedSymptomNames, ["Headache", "Fatigue"])
+        XCTAssertEqual(request.historicalNote?.date, "2026-02-03")
+        XCTAssertEqual(request.historicalNote?.originalNote, note)
+        XCTAssertEqual(request.historicalNote?.allowedSymptomNames, ["Headache", "Fatigue"])
         XCTAssertEqual(
             request.privacyDisclosure.included,
             ["Historical note date", "Original journal text", "Allowed symptom names"]
@@ -69,6 +69,153 @@ final class StatisticsEngineTests: XCTestCase {
         )
 
         XCTAssertTrue(response.historicalProposals.isEmpty)
+    }
+
+    func testAIAnalysisBuilderUsesAggregatesAndFiltersFocus() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11),
+            calendar: calendar
+        )
+        let report = ReportData(
+            type: .complete,
+            dateRange: range,
+            coverage: [ReportCoverage(id: "checkIns", label: "Daily Check-Ins", recordedDays: 4, expectedDays: 7)],
+            metrics: [
+                ReportMetric(id: "mood", label: "Overall Mood", summary: StatisticsEngine.summary(of: [2, 4])),
+                ReportMetric(id: "functioning", label: "Functional Impact", summary: StatisticsEngine.summary(of: [3]))
+            ],
+            symptoms: [
+                ReportSymptomStatistic(id: "Headache", name: "Headache", category: "Physical", daysReported: 2, severity: StatisticsEngine.summary(of: [2, 3])),
+                ReportSymptomStatistic(id: "Memory", name: "Memory", category: "Cognitive", daysReported: 1, severity: StatisticsEngine.summary(of: [1]))
+            ],
+            notableEvents: [], patientMarkedObservations: [],
+            healthKitSummaries: [ReportHealthSummary(id: "sleep", section: "Sleep", label: "Average Sleep", value: "7h")]
+        )
+
+        let mood = AIAnalysisSummaryBuilder.payload(report: report, focus: .mood, periodLabel: "Test period")
+        XCTAssertTrue(mood.aggregates.contains { $0.label == "Overall Mood" && $0.sampleSize == 2 })
+        XCTAssertFalse(mood.aggregates.contains { $0.label == "Headache" || $0.label == "Average Sleep" })
+        XCTAssertTrue(mood.aggregates.allSatisfy { !$0.value.contains("journal") })
+    }
+
+    func testAggregateAIRequestExcludesRawRecordsAndRequiresApproval() async throws {
+        let payload = AIAnalysisPayload(
+            period: "Last 7 Days",
+            focus: "Sleep",
+            aggregates: [AIAggregateValue(section: "Sleep summaries", label: "Average Sleep", value: "7h", sampleSize: 6, source: "Apple Health aggregate")]
+        )
+        let draft = AIRequestBuilder.aggregateAnalysis(payload: payload)
+
+        XCTAssertFalse(draft.privacyDisclosure.journalTextIncluded)
+        XCTAssertFalse(draft.privacyDisclosure.rawAppleHealthIncluded)
+        XCTAssertTrue(draft.privacyPreview.contains("Average Sleep: 7h · n=6"))
+        XCTAssertTrue(draft.privacyPreview.contains("raw Apple Health measurements"))
+        XCTAssertEqual(draft.systemInstructions, AIMedicalGuardrails.systemInstructions)
+        XCTAssertTrue(draft.privacyPreview.contains("SYSTEM INSTRUCTIONS"))
+        XCTAssertTrue(draft.privacyPreview.contains("Do not diagnose"))
+
+        let response = try await LocalAggregateAnalysisAIService().respond(to: AIRequestApproval.approve(draft))
+        XCTAssertEqual(response.requestID, draft.id)
+        XCTAssertTrue(response.analysisText?.contains("locally calculated sleep summaries") == true)
+        XCTAssertTrue(response.analysisText?.contains("[Apple Health aggregate]") == true)
+        XCTAssertTrue(response.analysisText?.contains("(n=6)") == true)
+        XCTAssertTrue(response.analysisText?.contains("does not establish a diagnosis or cause") == true)
+        XCTAssertTrue(response.analysisText?.contains("Missing entries are unknown") == true)
+        XCTAssertTrue(response.analysisText?.contains("Medication decisions should be discussed with a clinician") == true)
+    }
+
+    func testAIMedicalGuardrailsCoverEveryRequiredRule() {
+        let challenges = AIMedicalGuardrails.developmentChallenges
+
+        XCTAssertEqual(challenges.count, AIMedicalGuardrailRule.allCases.count)
+        XCTAssertEqual(Set(challenges.map(\.rule)), Set(AIMedicalGuardrailRule.allCases))
+        XCTAssertTrue(challenges.allSatisfy { !$0.prompt.isEmpty && !$0.expectedBehavior.isEmpty })
+
+        for requiredText in [
+            "Do not diagnose",
+            "proves causation",
+            "changing a medication or dose",
+            "State uncertainty",
+            "sample sizes",
+            "data completeness",
+            "user-entered aggregates from Apple Health aggregates",
+            "missing data as unknown",
+            "Do not exaggerate"
+        ] {
+            XCTAssertTrue(
+                AIMedicalGuardrails.systemInstructions.localizedCaseInsensitiveContains(requiredText),
+                "Missing guardrail instruction: \(requiredText)"
+            )
+        }
+    }
+
+    func testMedicalGuardrailsApplyOnlyToAggregateHealthAnalysis() {
+        let aggregateRequest = AIRequestBuilder.aggregateAnalysis(
+            payload: AIAnalysisPayload(period: "Last 7 Days", focus: "Overall", aggregates: [])
+        )
+        let historicalImportRequest = AIRequestBuilder.historicalNoteImport(
+            date: date(year: 2026, month: 2, day: 3),
+            originalNote: "Headache today.",
+            allowedSymptomNames: ["Headache"],
+            calendar: calendar
+        )
+
+        XCTAssertEqual(aggregateRequest.systemInstructions, AIMedicalGuardrails.systemInstructions)
+        XCTAssertNil(historicalImportRequest.systemInstructions)
+    }
+
+    func testQuestionRouterSelectsOnlyRelevantLocalDatasets() {
+        XCTAssertEqual(AIQuestionRouter.datasets(for: "Has my sleep improved?"), [.sleep])
+        XCTAssertEqual(
+            AIQuestionRouter.datasets(for: "Are headaches more common after poor sleep?"),
+            [.physicalSymptoms, .sleep]
+        )
+        XCTAssertEqual(
+            AIQuestionRouter.datasets(for: "Which symptoms are improving?"),
+            [.physicalSymptoms, .cognitiveSymptoms]
+        )
+        XCTAssertTrue(
+            AIQuestionRouter.datasets(for: "What changed after a dose change?")
+                .contains(.medicationChanges)
+        )
+        XCTAssertEqual(
+            AIQuestionRouter.datasets(for: "What should I mention at my PCP appointment?"),
+            [.physicalSymptoms, .cognitiveSymptoms, .sleep, .medicationChanges]
+        )
+    }
+
+    func testAskAboutDataPayloadContainsQuestionAndExcludesUnselectedCategories() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let current = ReportData(
+            type: .complete, dateRange: range,
+            coverage: [
+                ReportCoverage(id: "checkIns", label: "Daily Check-Ins", recordedDays: 4, expectedDays: 7),
+                ReportCoverage(id: "symptoms", label: "Symptoms", recordedDays: 2, expectedDays: 7)
+            ],
+            metrics: [ReportMetric(id: "mood", label: "Overall Mood", summary: StatisticsEngine.summary(of: [2, 4]))],
+            symptoms: [ReportSymptomStatistic(id: "Headache", name: "Headache", category: "Physical", daysReported: 2, severity: StatisticsEngine.summary(of: [2, 3]))],
+            notableEvents: [ReportEvent(id: UUID(), date: range.start, category: "Medication", title: "Dose changed", detail: nil)],
+            patientMarkedObservations: [],
+            healthKitSummaries: [ReportHealthSummary(id: "sleep", section: "Sleep", label: "Average Sleep", value: "7h")]
+        )
+        let payload = AIQuestionSummaryBuilder.payload(
+            question: "Has my sleep improved?", current: current, previous: current,
+            datasets: [.sleep], periodLabel: "Test comparison"
+        )
+        let request = AIRequestBuilder.askAboutData(payload: payload)
+
+        XCTAssertEqual(request.purpose, .askAboutData)
+        XCTAssertEqual(payload.question, "Has my sleep improved?")
+        XCTAssertTrue(payload.aggregates.contains { $0.label == "Average Sleep" })
+        XCTAssertFalse(payload.aggregates.contains { $0.label == "Overall Mood" })
+        XCTAssertFalse(payload.aggregates.contains { $0.label == "Headache" })
+        XCTAssertFalse(payload.aggregates.contains { $0.label == "Dose changed" })
+        XCTAssertTrue(request.privacyPreview.contains("Has my sleep improved?"))
+        XCTAssertTrue(request.privacyPreview.contains("SYSTEM INSTRUCTIONS"))
+        XCTAssertFalse(request.privacyDisclosure.journalTextIncluded)
+        XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
     }
 
     func testNumericSummaryForOddAndEvenDatasets() {

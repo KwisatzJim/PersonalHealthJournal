@@ -35,6 +35,9 @@
 		F0000000000000000000000B /* HistoricalAIImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001B /* HistoricalAIImportView.swift */; };
 		F0000000000000000000000C /* AIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001C /* AIService.swift */; };
 		F0000000000000000000000D /* AIPrivacyPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001D /* AIPrivacyPreviewView.swift */; };
+		F0000000000000000000000E /* AIAnalysisView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001E /* AIAnalysisView.swift */; };
+		F0000000000000000000000F /* AIMedicalGuardrails.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001F /* AIMedicalGuardrails.swift */; };
+		F00000000000000000000010 /* AskAboutMyDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000020 /* AskAboutMyDataView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -79,6 +82,9 @@
 		F0000000000000000000001B /* HistoricalAIImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalAIImportView.swift; sourceTree = "<group>"; };
 		F0000000000000000000001C /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
 		F0000000000000000000001D /* AIPrivacyPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIPrivacyPreviewView.swift; sourceTree = "<group>"; };
+		F0000000000000000000001E /* AIAnalysisView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAnalysisView.swift; sourceTree = "<group>"; };
+		F0000000000000000000001F /* AIMedicalGuardrails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMedicalGuardrails.swift; sourceTree = "<group>"; };
+		F00000000000000000000020 /* AskAboutMyDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskAboutMyDataView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -138,6 +144,9 @@
 				F0000000000000000000001B /* HistoricalAIImportView.swift */,
 				F0000000000000000000001C /* AIService.swift */,
 				F0000000000000000000001D /* AIPrivacyPreviewView.swift */,
+				F0000000000000000000001E /* AIAnalysisView.swift */,
+				F0000000000000000000001F /* AIMedicalGuardrails.swift */,
+				F00000000000000000000020 /* AskAboutMyDataView.swift */,
 				F00000000000000000000014 /* Assets.xcassets */,
 			);
 			path = PersonalHealthJournal;
@@ -277,6 +286,9 @@
 				F0000000000000000000000B /* HistoricalAIImportView.swift in Sources */,
 				F0000000000000000000000C /* AIService.swift in Sources */,
 				F0000000000000000000000D /* AIPrivacyPreviewView.swift in Sources */,
+				F0000000000000000000000E /* AIAnalysisView.swift in Sources */,
+				F0000000000000000000000F /* AIMedicalGuardrails.swift in Sources */,
+				F00000000000000000000010 /* AskAboutMyDataView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
