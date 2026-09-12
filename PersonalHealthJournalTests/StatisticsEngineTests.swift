@@ -11,6 +11,66 @@ final class StatisticsEngineTests: XCTestCase {
         return calendar
     }
 
+    func testHistoricalAIRequestBuilderCreatesMinimalReviewableDraft() {
+        let note = "  Severe Headache\nOriginal spacing stays.  "
+        let request = AIRequestBuilder.historicalNoteImport(
+            date: date(year: 2026, month: 2, day: 3),
+            originalNote: note,
+            allowedSymptomNames: ["Headache", "Fatigue"],
+            calendar: calendar
+        )
+
+        XCTAssertEqual(request.purpose, .historicalNoteImport)
+        XCTAssertEqual(request.historicalNote.date, "2026-02-03")
+        XCTAssertEqual(request.historicalNote.originalNote, note)
+        XCTAssertEqual(request.historicalNote.allowedSymptomNames, ["Headache", "Fatigue"])
+        XCTAssertEqual(
+            request.privacyDisclosure.included,
+            ["Historical note date", "Original journal text", "Allowed symptom names"]
+        )
+        XCTAssertTrue(request.privacyDisclosure.journalTextIncluded)
+        XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
+        XCTAssertTrue(request.privacyDisclosure.excluded.contains("Medication records"))
+        XCTAssertTrue(request.privacyPreview.contains(note))
+        XCTAssertTrue(request.privacyPreview.contains("raw Apple Health measurements"))
+        XCTAssertTrue(request.privacyPreview.contains("NOT INCLUDED"))
+    }
+
+    func testAIServiceRequiresApprovedRequestAndMarksUncertainty() async throws {
+        let draft = AIRequestBuilder.historicalNoteImport(
+            date: date(year: 2026, month: 2, day: 3),
+            originalNote: "Headache today and moderate Fatigue.",
+            allowedSymptomNames: ["Headache", "Fatigue", "Nausea"],
+            calendar: calendar
+        )
+        let approvalDate = date(year: 2026, month: 2, day: 4)
+        let approved = AIRequestApproval.approve(draft, at: approvalDate)
+        let response = try await LocalHistoricalImportAIService().respond(to: approved)
+        let proposals = response.historicalProposals
+
+        XCTAssertEqual(approved.approvedAt, approvalDate)
+        XCTAssertEqual(response.requestID, draft.id)
+        XCTAssertEqual(proposals.map(\.symptomName), ["Headache", "Fatigue"])
+        XCTAssertEqual(proposals.first?.severity, 2)
+        XCTAssertEqual(proposals.first?.isUncertain, true)
+        XCTAssertEqual(proposals.last?.severity, 2)
+        XCTAssertEqual(proposals.last?.isUncertain, false)
+    }
+
+    func testAIServiceDoesNotProposeNegatedOrUnlistedSymptoms() async throws {
+        let draft = AIRequestBuilder.historicalNoteImport(
+            date: date(year: 2026, month: 2, day: 3),
+            originalNote: "No headache. My knee hurt badly.",
+            allowedSymptomNames: ["Headache", "Fatigue"],
+            calendar: calendar
+        )
+        let response = try await LocalHistoricalImportAIService().respond(
+            to: AIRequestApproval.approve(draft)
+        )
+
+        XCTAssertTrue(response.historicalProposals.isEmpty)
+    }
+
     func testNumericSummaryForOddAndEvenDatasets() {
         let odd = StatisticsEngine.summary(of: [1, 2, 9])
         XCTAssertEqual(odd.count, 3)
@@ -402,6 +462,121 @@ final class StatisticsEngineTests: XCTestCase {
         var altered = encrypted
         altered[altered.index(before: altered.endIndex)] ^= 1
         XCTAssertThrowsError(try BackupService.decryptAndValidate(altered, password: "correct-password"))
+    }
+
+    @MainActor
+    func testPortableExportIncludesDocumentedJSONAndEscapedCategoryCSVs() throws {
+        let exportedAt = date(year: 2026, month: 9, day: 12)
+        let checkIn = CheckInRecord(
+            id: UUID(), entryDate: exportedAt, createdAt: exportedAt, modifiedAt: exportedAt,
+            mood: 4, anxiety: nil, energy: nil, irritability: nil, overwhelmed: nil,
+            motivation: nil, functionalImpact: nil, mentalEffortTolerance: nil,
+            notes: "Comma, quote \"and\nline break"
+        )
+        let snapshot = HealthJournalBackup(
+            format: HealthJournalBackup.format,
+            metadata: BackupMetadata(createdAt: exportedAt, schemaVersion: HealthJournalBackup.schemaVersion,
+                appVersion: "Test", recordCount: 1),
+            checkIns: [checkIn], symptomDefinitions: [], observations: [], episodes: [], changes: [],
+            medications: [], dosePeriods: [], medicationEvents: [], journalEvents: [], reportMarkers: []
+        )
+
+        let files = try PortableExportService.makeFiles(from: snapshot, exportedAt: exportedAt)
+        let paths = Set(files.map(\.path))
+        XCTAssertEqual(files.count, 12)
+        XCTAssertTrue(paths.contains("README.txt"))
+        XCTAssertTrue(paths.contains("json/complete-export.json"))
+        XCTAssertTrue(paths.contains("data/checkins.csv"))
+        XCTAssertTrue(paths.contains("data/symptom-severity-changes.csv"))
+
+        let jsonData = try XCTUnwrap(files.first { $0.path == "json/complete-export.json" }?.data)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let document = try decoder.decode(PortableExportDocument.self, from: jsonData)
+        XCTAssertEqual(document.format, PortableExportDocument.format)
+        XCTAssertEqual(document.formatVersion, 1)
+        XCTAssertEqual(document.exportedAt, exportedAt)
+        XCTAssertEqual(document.records.checkIns.first?.notes, checkIn.notes)
+
+        let csvData = try XCTUnwrap(files.first { $0.path == "data/checkins.csv" }?.data)
+        let csv = try XCTUnwrap(String(data: csvData, encoding: .utf8))
+        XCTAssertTrue(csv.contains("\"Comma, quote \"\"and\nline break\""))
+        let readme = try XCTUnwrap(String(data: try XCTUnwrap(files.first { $0.path == "README.txt" }?.data), encoding: .utf8))
+        XCTAssertTrue(readme.contains("not encrypted"))
+        XCTAssertTrue(readme.contains("does not contain Apple Health's raw database"))
+    }
+
+    @MainActor
+    func testPortableExportReconstructsAllRecordTypesWithoutDroppingRelationships() throws {
+        let timestamp = date(year: 2026, month: 9, day: 12)
+        let checkInID = UUID(), symptomID = UUID(), observationID = UUID(), episodeID = UUID()
+        let medicationID = UUID(), medicationEventID = UUID(), journalID = UUID()
+        let snapshot = HealthJournalBackup(
+            format: HealthJournalBackup.format,
+            metadata: BackupMetadata(createdAt: timestamp, schemaVersion: HealthJournalBackup.schemaVersion,
+                appVersion: "Test", recordCount: 12),
+            checkIns: [CheckInRecord(id: checkInID, entryDate: timestamp, createdAt: timestamp, modifiedAt: timestamp,
+                mood: 4, anxiety: 2, energy: 3, irritability: 1, overwhelmed: 2, motivation: 3,
+                functionalImpact: 2, mentalEffortTolerance: 2, notes: "Original historical check-in note")],
+            symptomDefinitions: [SymptomDefinitionRecord(id: symptomID, name: "Custom Aura", category: "Neurological",
+                isBuiltIn: false, isFavorite: true, sortOrder: 42, healthKitMappingIdentifier: nil, isActive: true)],
+            observations: [ObservationRecord(id: observationID, checkInID: checkInID, symptomDefinitionID: symptomID,
+                severity: 2, createdAt: timestamp, modifiedAt: timestamp)],
+            episodes: [EpisodeRecord(id: episodeID, symptomDefinitionID: symptomID, startDate: timestamp, endDate: nil,
+                createdAt: timestamp, modifiedAt: timestamp, notes: "Episode note", patientMarkedForReport: true)],
+            changes: [
+                ChangeRecord(id: UUID(), episodeID: episodeID, timestamp: timestamp, severity: 1, note: "Started"),
+                ChangeRecord(id: UUID(), episodeID: episodeID, timestamp: timestamp.addingTimeInterval(3600), severity: 3, note: "Worsened")
+            ],
+            medications: [MedicationRecord(id: medicationID, name: "Test Medication", notes: "Medication note",
+                isActive: true, createdAt: timestamp, modifiedAt: timestamp)],
+            dosePeriods: [
+                DosePeriodRecord(id: UUID(), medicationID: medicationID, doseText: "5 mg", frequencyText: "Daily",
+                    startDate: timestamp, endDate: timestamp.addingTimeInterval(86400), createdAt: timestamp, modifiedAt: timestamp),
+                DosePeriodRecord(id: UUID(), medicationID: medicationID, doseText: "10 mg", frequencyText: "Daily",
+                    startDate: timestamp.addingTimeInterval(86400), endDate: nil, createdAt: timestamp, modifiedAt: timestamp)
+            ],
+            medicationEvents: [MedicationEventRecord(id: medicationEventID, medicationID: medicationID,
+                eventType: "doseChanged", timestamp: timestamp, notes: "Dose history note", createdAt: timestamp)],
+            journalEvents: [JournalEventRecord(id: journalID, timestamp: timestamp, category: "Historical Note", impact: 3,
+                notes: "Original imported historical text", patientMarkedForReport: true,
+                createdAt: timestamp, modifiedAt: timestamp)],
+            reportMarkers: [ReportMarkerRecord(id: UUID(), recordType: "dailyCheckIn", recordID: checkInID, createdAt: timestamp)]
+        )
+
+        let archiveURL = try PortableExportService.createArchive(from: snapshot, exportedAt: timestamp)
+        defer { try? FileManager.default.removeItem(at: archiveURL) }
+        let validated = try PortableExportService.validatedSnapshot(from: Data(contentsOf: archiveURL))
+        XCTAssertEqual(validated.calculatedRecordCount, 12)
+
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(
+            for: DailyCheckIn.self, SymptomDefinition.self, DailySymptomObservation.self, SymptomEpisode.self,
+            SymptomChange.self, Medication.self, MedicationDosePeriod.self, MedicationEvent.self,
+            JournalEvent.self, PatientReportMarker.self, configurations: configuration
+        )
+        let context = container.mainContext
+        context.insert(DailyCheckIn(entryDate: timestamp.addingTimeInterval(172800), notes: "Must be replaced"))
+        try context.save()
+
+        try BackupService.restore(validated, into: context)
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyCheckIn>()), 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyCheckIn>()).first?.notes, "Original historical check-in note")
+        let restoredSymptom = try XCTUnwrap(context.fetch(FetchDescriptor<SymptomDefinition>()).first)
+        XCTAssertEqual(restoredSymptom.id, symptomID)
+        XCTAssertFalse(restoredSymptom.isBuiltIn)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailySymptomObservation>()).first?.symptomDefinitionID, symptomID)
+        let restoredEpisode = try XCTUnwrap(context.fetch(FetchDescriptor<SymptomEpisode>()).first)
+        XCTAssertEqual(restoredEpisode.symptomDefinitionID, symptomID)
+        XCTAssertTrue(restoredEpisode.patientMarkedForReport)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<SymptomChange>()).filter { $0.episodeID == episodeID }.count, 2)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MedicationDosePeriod>()).filter { $0.medicationID == medicationID }.count, 2)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MedicationEvent>()).first?.id, medicationEventID)
+        let restoredJournal = try XCTUnwrap(context.fetch(FetchDescriptor<JournalEvent>()).first)
+        XCTAssertEqual(restoredJournal.notes, "Original imported historical text")
+        XCTAssertTrue(restoredJournal.patientMarkedForReport)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<PatientReportMarker>()).first?.recordID, checkInID)
     }
 
     private func reportCheckIn(

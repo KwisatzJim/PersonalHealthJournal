@@ -96,6 +96,10 @@ private struct SettingsView: View {
                 NavigationLink("Back Up and Restore") {
                     BackupView()
                 }
+
+                NavigationLink("Portable Export") {
+                    PortableExportView()
+                }
             }
         }
         .navigationTitle("Settings")

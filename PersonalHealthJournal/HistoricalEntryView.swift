@@ -39,6 +39,12 @@ struct HistoricalEntryView: View {
             }
 
             Section("Add for This Date") {
+                NavigationLink {
+                    HistoricalAIImportView(initialDate: selectedDate)
+                } label: {
+                    Label("Import Notes Log with AI", systemImage: "sparkles")
+                }
+
                 Button("Daily Check-In", systemImage: "checkmark.circle") {
                     presentedForm = .checkIn
                 }

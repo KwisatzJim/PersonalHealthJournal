@@ -30,6 +30,11 @@
 		F00000000000000000000006 /* ReportPDFExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000016 /* ReportPDFExporter.swift */; };
 		F00000000000000000000007 /* BackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000017 /* BackupService.swift */; };
 		F00000000000000000000008 /* BackupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000018 /* BackupView.swift */; };
+		F00000000000000000000009 /* PortableExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000019 /* PortableExportService.swift */; };
+		F0000000000000000000000A /* PortableExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001A /* PortableExportView.swift */; };
+		F0000000000000000000000B /* HistoricalAIImportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001B /* HistoricalAIImportView.swift */; };
+		F0000000000000000000000C /* AIService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001C /* AIService.swift */; };
+		F0000000000000000000000D /* AIPrivacyPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001D /* AIPrivacyPreviewView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -69,6 +74,11 @@
 		F00000000000000000000016 /* ReportPDFExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportPDFExporter.swift; sourceTree = "<group>"; };
 		F00000000000000000000017 /* BackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupService.swift; sourceTree = "<group>"; };
 		F00000000000000000000018 /* BackupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupView.swift; sourceTree = "<group>"; };
+		F00000000000000000000019 /* PortableExportService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortableExportService.swift; sourceTree = "<group>"; };
+		F0000000000000000000001A /* PortableExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortableExportView.swift; sourceTree = "<group>"; };
+		F0000000000000000000001B /* HistoricalAIImportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalAIImportView.swift; sourceTree = "<group>"; };
+		F0000000000000000000001C /* AIService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIService.swift; sourceTree = "<group>"; };
+		F0000000000000000000001D /* AIPrivacyPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIPrivacyPreviewView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -123,6 +133,11 @@
 				F00000000000000000000016 /* ReportPDFExporter.swift */,
 				F00000000000000000000017 /* BackupService.swift */,
 				F00000000000000000000018 /* BackupView.swift */,
+				F00000000000000000000019 /* PortableExportService.swift */,
+				F0000000000000000000001A /* PortableExportView.swift */,
+				F0000000000000000000001B /* HistoricalAIImportView.swift */,
+				F0000000000000000000001C /* AIService.swift */,
+				F0000000000000000000001D /* AIPrivacyPreviewView.swift */,
 				F00000000000000000000014 /* Assets.xcassets */,
 			);
 			path = PersonalHealthJournal;
@@ -257,6 +272,11 @@
 				F00000000000000000000006 /* ReportPDFExporter.swift in Sources */,
 				F00000000000000000000007 /* BackupService.swift in Sources */,
 				F00000000000000000000008 /* BackupView.swift in Sources */,
+				F00000000000000000000009 /* PortableExportService.swift in Sources */,
+				F0000000000000000000000A /* PortableExportView.swift in Sources */,
+				F0000000000000000000000B /* HistoricalAIImportView.swift in Sources */,
+				F0000000000000000000000C /* AIService.swift in Sources */,
+				F0000000000000000000000D /* AIPrivacyPreviewView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
