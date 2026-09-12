@@ -28,7 +28,7 @@ struct ContentView: View {
             }
 
             NavigationStack {
-                PlaceholderView(title: "Reports", message: "Your health reports will appear here.")
+                ReportsView()
             }
             .tabItem {
                 Label("Reports", systemImage: "doc.text")

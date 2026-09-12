@@ -352,6 +352,25 @@ final class HealthKitService: ObservableObject {
         statusMessage = "Showing available Apple Health data from the last 7 days. Missing values remain missing."
     }
 
+    func reportSnapshot(in range: StatisticsDateRange) async -> HealthKitSnapshot? {
+        guard isAvailable else { return nil }
+        let metrics = [
+            HealthMetricSummary(
+                id: "sleep",
+                section: "Sleep",
+                label: "Time Asleep",
+                value: await categoryDuration(.sleepAnalysis, in: range, asleepOnly: true)
+            ),
+            HealthMetricSummary(
+                id: "stateOfMind",
+                section: "Mental Health",
+                label: "State of Mind",
+                value: await stateOfMindValue(in: range)
+            )
+        ]
+        return HealthKitSnapshot(startDate: range.start, endDate: range.end, metrics: metrics)
+    }
+
     func loadAvailability(in range: StatisticsDateRange) async {
         guard isAvailable else {
             availability = []

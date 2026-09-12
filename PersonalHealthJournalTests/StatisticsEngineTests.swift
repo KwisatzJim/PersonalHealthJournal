@@ -205,6 +205,163 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertNil(HealthKitService.stateOfMindValence(for: 6))
     }
 
+    func testCompleteReportBuildsStructuredLocalDataForRequestedRange() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let markedCheckInID = UUID()
+        let source = ReportSourceData(
+            checkIns: [
+                reportCheckIn(id: markedCheckInID, day: 5, mood: 2, note: "Hard workday", marked: true),
+                reportCheckIn(day: 7, mood: 4),
+                reportCheckIn(day: 12, mood: 5)
+            ],
+            symptoms: [
+                reportSymptom(day: 5, name: "Headache", category: "Neurological / Sensory", severity: 2),
+                reportSymptom(day: 5, name: "Headache", category: "Neurological / Sensory", severity: 3),
+                reportSymptom(day: 7, name: "Headache", category: "Neurological / Sensory", severity: 1)
+            ],
+            events: [
+                reportEvent(day: 6, title: "Dose Changed"),
+                reportEvent(day: 12, title: "Outside Range")
+            ]
+        )
+
+        let report = ReportDataEngine.generate(
+            type: .complete, dateRange: range, source: source, calendar: calendar
+        )
+
+        XCTAssertEqual(report.type, .complete)
+        XCTAssertEqual(report.dateRange, range)
+        XCTAssertEqual(report.coverage.first { $0.id == "checkIns" }?.recordedDays, 2)
+        XCTAssertEqual(report.coverage.first { $0.id == "checkIns" }?.expectedDays, 7)
+        XCTAssertEqual(report.metrics.first { $0.id == "mood" }?.summary.mean, 3)
+        XCTAssertEqual(report.symptoms.first?.daysReported, 2)
+        XCTAssertEqual(report.symptoms.first?.severity.count, 3)
+        XCTAssertEqual(report.notableEvents.map(\.title), ["Dose Changed"])
+        XCTAssertEqual(report.patientMarkedObservations.map(\.text), ["Hard workday"])
+        XCTAssertTrue(report.healthKitSummaries.isEmpty)
+    }
+
+    func testReportTypesSelectRelevantStatisticsAndAuthorizedHealthData() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let source = ReportSourceData(
+            checkIns: [reportCheckIn(day: 5, mood: 3)],
+            symptoms: [
+                reportSymptom(day: 5, name: "Memory Difficulty", category: "Cognitive", severity: 2),
+                reportSymptom(day: 5, name: "Nausea", category: "General Physical", severity: 1)
+            ],
+            events: []
+        )
+        let health = HealthKitSnapshot(
+            startDate: range.start,
+            endDate: range.end,
+            metrics: [
+                HealthMetricSummary(id: "sleep", section: "Sleep", label: "Time Asleep", value: "7 hr"),
+                HealthMetricSummary(id: "mood", section: "Mental Health", label: "State of Mind", value: "2 entries"),
+                HealthMetricSummary(id: "steps", section: "Activity", label: "Steps", value: "5,000"),
+                HealthMetricSummary(id: "empty", section: "Activity", label: "No Value", value: nil)
+            ]
+        )
+
+        let psychiatry = ReportDataEngine.generate(
+            type: .psychiatry,
+            dateRange: range,
+            source: source,
+            authorizedHealthKitSnapshot: health,
+            calendar: calendar
+        )
+        let primaryCare = ReportDataEngine.generate(
+            type: .primaryCare,
+            dateRange: range,
+            source: source,
+            authorizedHealthKitSnapshot: health,
+            calendar: calendar
+        )
+
+        XCTAssertNotNil(psychiatry.metrics.first { $0.id == "mood" })
+        XCTAssertEqual(psychiatry.symptoms.map(\.name), ["Memory Difficulty"])
+        XCTAssertEqual(psychiatry.healthKitSummaries.map(\.id), ["sleep", "mood"])
+        XCTAssertEqual(primaryCare.metrics.map(\.id), ["functioning"])
+        XCTAssertEqual(Set(primaryCare.symptoms.map(\.name)), Set(["Memory Difficulty", "Nausea"]))
+        XCTAssertEqual(primaryCare.healthKitSummaries.map(\.id), ["sleep", "mood", "steps"])
+    }
+
+    func testReportOmitsHealthKitWhenSnapshotIsAbsentOrDoesNotCoverRange() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let partialSnapshot = HealthKitSnapshot(
+            startDate: date(year: 2026, month: 9, day: 6),
+            endDate: range.end,
+            metrics: [HealthMetricSummary(id: "steps", section: "Activity", label: "Steps", value: "5,000")]
+        )
+        let emptySource = ReportSourceData(checkIns: [], symptoms: [], events: [])
+
+        XCTAssertTrue(ReportDataEngine.generate(
+            type: .complete, dateRange: range, source: emptySource, calendar: calendar
+        ).healthKitSummaries.isEmpty)
+        XCTAssertTrue(ReportDataEngine.generate(
+            type: .complete,
+            dateRange: range,
+            source: emptySource,
+            authorizedHealthKitSnapshot: partialSnapshot,
+            calendar: calendar
+        ).healthKitSummaries.isEmpty)
+    }
+
+    private func reportCheckIn(
+        id: UUID = UUID(),
+        day: Int,
+        mood: Int? = nil,
+        note: String? = nil,
+        marked: Bool = false
+    ) -> ReportSourceData.CheckIn {
+        ReportSourceData.CheckIn(
+            id: id,
+            date: date(year: 2026, month: 9, day: day),
+            mood: mood,
+            anxiety: 2,
+            energy: 3,
+            irritability: 1,
+            motivation: 3,
+            functionalImpact: 2,
+            mentalEffortTolerance: 2,
+            notes: note,
+            isMarkedForReport: marked
+        )
+    }
+
+    private func reportSymptom(
+        day: Int,
+        name: String,
+        category: String,
+        severity: Int
+    ) -> ReportSourceData.Symptom {
+        ReportSourceData.Symptom(
+            id: UUID(),
+            date: date(year: 2026, month: 9, day: day),
+            name: name,
+            category: category,
+            severity: severity,
+            note: nil,
+            isMarkedForReport: false
+        )
+    }
+
+    private func reportEvent(day: Int, title: String) -> ReportSourceData.Event {
+        ReportSourceData.Event(
+            id: UUID(),
+            date: date(year: 2026, month: 9, day: day),
+            category: "Medication",
+            title: title,
+            detail: nil,
+            isMarkedForReport: false
+        )
+    }
+
     private func date(
         year: Int,
         month: Int,
