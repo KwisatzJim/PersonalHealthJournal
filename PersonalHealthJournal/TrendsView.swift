@@ -10,6 +10,7 @@ struct TrendsView: View {
     @Query private var changes: [SymptomChange]
 
     @State private var selectedRange = TrendRange.thirtyDays
+    @StateObject private var healthKit = HealthKitService()
 
     var body: some View {
         List {
@@ -57,11 +58,29 @@ struct TrendsView: View {
                 }
             }
 
-            Section("Sleep") {
-                LabeledContent("Average", value: "Not available yet")
-                Text("Sleep trends will appear after Apple Health support is added.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            ForEach(healthSections, id: \.self) { section in
+                Section {
+                    if healthKit.isLoadingTrends {
+                        ProgressView("Loading Apple Health data…")
+                    } else {
+                        ForEach(healthMetrics(in: section)) { metric in
+                            LabeledContent {
+                                VStack(alignment: .trailing, spacing: 2) {
+                                    Text(metric.currentValue ?? "No data")
+                                    Text("Previous: \(metric.previousValue ?? "No data")")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } label: {
+                                Text(metric.label)
+                            }
+                        }
+                    }
+                } header: {
+                    Text(section)
+                } footer: {
+                    Text("Source: Apple Health. Missing values remain missing.")
+                }
             }
 
             Section("Impact on Normal Activities") {
@@ -76,10 +95,21 @@ struct TrendsView: View {
             }
         }
         .navigationTitle("Trends")
+        .task(id: selectedRange) {
+            await healthKit.loadTrends(in: dateRange)
+        }
     }
 
     private var dateRange: StatisticsDateRange {
         selectedRange.dateRange(endingOn: .now)
+    }
+
+    private var healthSections: [String] {
+        ["Sleep", "Activity", "Cardiovascular", "Body Measurements"]
+    }
+
+    private func healthMetrics(in section: String) -> [HealthTrendMetric] {
+        healthKit.trendMetrics.filter { $0.section == section }
     }
 
     private var moodComparison: PeriodComparison {

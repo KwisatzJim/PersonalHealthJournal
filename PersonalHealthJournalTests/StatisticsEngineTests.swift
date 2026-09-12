@@ -1,3 +1,4 @@
+import HealthKit
 import XCTest
 @testable import PersonalHealthJournal
 
@@ -150,6 +151,58 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(result[1].group, 1)
         XCTAssertEqual(result[1].summary.count, 2)
         XCTAssertEqual(result[1].summary.mean, 3)
+    }
+
+    @MainActor
+    func testHealthKitSymptomSeverityMappingRejectsUnknownValues() {
+        XCTAssertEqual(
+            HealthKitService.symptomSeverityValue(for: 1),
+            HKCategoryValueSeverity.mild.rawValue
+        )
+        XCTAssertEqual(
+            HealthKitService.symptomSeverityValue(for: 2),
+            HKCategoryValueSeverity.moderate.rawValue
+        )
+        XCTAssertEqual(
+            HealthKitService.symptomSeverityValue(for: 3),
+            HKCategoryValueSeverity.severe.rawValue
+        )
+        XCTAssertNil(HealthKitService.symptomSeverityValue(for: 0))
+        XCTAssertNil(HealthKitService.symptomSeverityValue(for: 4))
+    }
+
+    func testHealthKitSymptomMappingsUseExactBuiltInAllowlist() {
+        let expected: [(String, HKCategoryTypeIdentifier)] = [
+            ("Headache", .headache),
+            ("Dizziness / Vertigo", .dizziness),
+            ("Fatigue", .fatigue),
+            ("Nausea", .nausea)
+        ]
+
+        for (localName, identifier) in expected {
+            XCTAssertEqual(
+                HealthKitSymptomMapping.mapping(
+                    forLocalName: localName,
+                    isBuiltIn: true
+                )?.identifier,
+                identifier
+            )
+        }
+
+        XCTAssertNil(HealthKitSymptomMapping.mapping(forLocalName: "headache", isBuiltIn: true))
+        XCTAssertNil(HealthKitSymptomMapping.mapping(forLocalName: "Severe Nausea", isBuiltIn: true))
+        XCTAssertNil(HealthKitSymptomMapping.mapping(forLocalName: "Headache", isBuiltIn: false))
+    }
+
+    @MainActor
+    func testOverallMoodMapsExplicitlyToStateOfMindValence() {
+        XCTAssertEqual(HealthKitService.stateOfMindValence(for: 1), -1)
+        XCTAssertEqual(HealthKitService.stateOfMindValence(for: 2), -0.5)
+        XCTAssertEqual(HealthKitService.stateOfMindValence(for: 3), 0)
+        XCTAssertEqual(HealthKitService.stateOfMindValence(for: 4), 0.5)
+        XCTAssertEqual(HealthKitService.stateOfMindValence(for: 5), 1)
+        XCTAssertNil(HealthKitService.stateOfMindValence(for: 0))
+        XCTAssertNil(HealthKitService.stateOfMindValence(for: 6))
     }
 
     private func date(

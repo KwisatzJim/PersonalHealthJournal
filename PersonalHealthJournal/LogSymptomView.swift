@@ -454,6 +454,8 @@ struct NewSymptomEpisodeView: View {
 
     let symptom: SymptomDefinition
 
+    @AppStorage("saveCompatibleSymptomsToAppleHealth") private var saveCompatibleSymptoms = false
+    @StateObject private var healthKit = HealthKitService()
     @State private var severity: Int?
     @State private var startDate: Date
     @State private var status = EpisodeStatus.happeningNow
@@ -582,17 +584,65 @@ struct NewSymptomEpisodeView: View {
 
         do {
             try modelContext.save()
-            presentedAlert = EpisodeAlert(
-                title: "Symptom Saved",
-                message: "The symptom episode was saved on this iPhone.",
-                dismissesForm: true
-            )
+            if saveCompatibleSymptoms, let healthKitMapping {
+                Task {
+                    let result = await healthKit.saveSymptom(
+                        episodeID: episode.id,
+                        timestamp: startDate,
+                        severity: severity,
+                        mapping: healthKitMapping
+                    )
+                    presentedAlert = appleHealthAlert(for: result)
+                }
+            } else {
+                presentedAlert = EpisodeAlert(
+                    title: "Symptom Saved",
+                    message: "The symptom episode was saved on this iPhone.",
+                    dismissesForm: true
+                )
+            }
         } catch {
             modelContext.rollback()
             presentedAlert = EpisodeAlert(
                 title: "Unable to Save",
                 message: "The symptom episode could not be saved. Please try again.",
                 dismissesForm: false
+            )
+        }
+    }
+
+    private var healthKitMapping: HealthKitSymptomMapping? {
+        HealthKitSymptomMapping.mapping(
+            forLocalName: symptom.name,
+            isBuiltIn: symptom.isBuiltIn
+        )
+    }
+
+    private func appleHealthAlert(for result: HealthKitWriteResult) -> EpisodeAlert {
+        switch result {
+        case .saved:
+            EpisodeAlert(
+                title: "Symptom Saved",
+                message: "The \(symptom.name) episode was saved on this iPhone and to Apple Health.",
+                dismissesForm: true
+            )
+        case .alreadyExists:
+            EpisodeAlert(
+                title: "Symptom Saved",
+                message: "The \(symptom.name) episode was saved locally. Its Apple Health record already exists, so no duplicate was created.",
+                dismissesForm: true
+            )
+        case .notAuthorized:
+            EpisodeAlert(
+                title: "Saved Locally Only",
+                message: "The \(symptom.name) episode was saved on this iPhone, but Apple Health write access is not enabled for it.",
+                dismissesForm: true
+            )
+        case .unavailable, .failed:
+            EpisodeAlert(
+                title: "Saved Locally Only",
+                message: "The \(symptom.name) episode was saved on this iPhone, but it could not be saved to Apple Health.",
+                dismissesForm: true
             )
         }
     }

@@ -45,12 +45,41 @@ struct ContentView: View {
 }
 
 private struct SettingsView: View {
+    @AppStorage("saveCompatibleSymptomsToAppleHealth") private var saveCompatibleSymptoms = false
+    @AppStorage("saveOverallMoodToAppleHealth") private var saveOverallMood = false
+    @StateObject private var healthKit = HealthKitService()
+    @State private var isRequestingWriteAccess = false
+    @State private var isRequestingMoodAccess = false
+    @State private var permissionMessage: String?
+
     var body: some View {
         List {
-            Section("Apple Health") {
+            Section {
                 NavigationLink("Health Data") {
                     HealthDataView()
                 }
+
+                NavigationLink("Data Sources") {
+                    DataSourcesView()
+                }
+
+                Toggle("Save compatible symptoms to Apple Health", isOn: $saveCompatibleSymptoms)
+                    .disabled(isRequestingWriteAccess || !healthKit.isAvailable)
+                    .onChange(of: saveCompatibleSymptoms) {
+                        guard saveCompatibleSymptoms else { return }
+                        requestWriteAccess()
+                    }
+
+                Toggle("Save Overall Mood to Apple Health", isOn: $saveOverallMood)
+                    .disabled(isRequestingMoodAccess || !healthKit.supportsStateOfMind)
+                    .onChange(of: saveOverallMood) {
+                        guard saveOverallMood else { return }
+                        requestMoodWriteAccess()
+                    }
+            } header: {
+                Text("Apple Health")
+            } footer: {
+                Text("Writing is off by default. Supported built-in symptoms: Headache, Dizziness / Vertigo, Fatigue, and Nausea. Overall Mood can be copied to State of Mind on iOS 18 or later. All other mental-state fields and custom symptoms remain local.")
             }
 
             Section("Journal") {
@@ -64,6 +93,60 @@ private struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .task {
+            if saveCompatibleSymptoms {
+                await ensureSymptomWriteAccess()
+            }
+            if saveOverallMood {
+                await ensureMoodWriteAccess()
+            }
+        }
+        .alert("Apple Health Access", isPresented: permissionAlertIsPresented) {
+            Button("OK") { permissionMessage = nil }
+        } message: {
+            Text(permissionMessage ?? "Apple Health write access was not enabled.")
+        }
+    }
+
+    private var permissionAlertIsPresented: Binding<Bool> {
+        Binding(
+            get: { permissionMessage != nil },
+            set: { if !$0 { permissionMessage = nil } }
+        )
+    }
+
+    private func requestWriteAccess() {
+        isRequestingWriteAccess = true
+        Task {
+            await ensureSymptomWriteAccess()
+        }
+    }
+
+    private func ensureSymptomWriteAccess() async {
+        isRequestingWriteAccess = true
+        let authorized = await healthKit.requestSymptomWriteAccess()
+        isRequestingWriteAccess = false
+        if !authorized {
+            saveCompatibleSymptoms = false
+            permissionMessage = "Write access was not granted for any supported symptom. The setting remains off, and journal entries will continue to save locally."
+        }
+    }
+
+    private func requestMoodWriteAccess() {
+        isRequestingMoodAccess = true
+        Task {
+            await ensureMoodWriteAccess()
+        }
+    }
+
+    private func ensureMoodWriteAccess() async {
+        isRequestingMoodAccess = true
+        let authorized = await healthKit.requestStateOfMindWriteAccess()
+        isRequestingMoodAccess = false
+        if !authorized {
+            saveOverallMood = false
+            permissionMessage = "State of Mind write access was not granted. The setting remains off, and Overall Mood will continue to save locally."
+        }
     }
 }
 
@@ -74,6 +157,7 @@ private struct HomeView: View {
     @Query private var changes: [SymptomChange]
 
     @ObservedObject var dailyCheckInDraft: DailyCheckInDraft
+    @StateObject private var healthKit = HealthKitService()
 
     var body: some View {
         ScrollView {
@@ -147,6 +231,9 @@ private struct HomeView: View {
             .padding()
         }
         .navigationTitle("Personal Health Journal")
+        .task {
+            await healthKit.loadTimeline(for: .now)
+        }
     }
 
     private var timelineItems: [TodayTimelineItem] {
@@ -159,6 +246,7 @@ private struct HomeView: View {
                 timestamp: checkIn.createdAt,
                 title: "Daily Check-In",
                 detail: nil,
+                source: "User Log",
                 symbol: "checkmark.circle",
                 destination: .checkIn(checkIn)
             )
@@ -171,6 +259,7 @@ private struct HomeView: View {
                     timestamp: episode.startDate,
                     title: symptomName(for: episode),
                     detail: severityLabel(initialSeverity(for: episode)),
+                    source: "User Log",
                     symbol: "waveform.path.ecg",
                     destination: .episode(episode)
                 )
@@ -191,6 +280,7 @@ private struct HomeView: View {
                     timestamp: change.timestamp,
                     title: symptomName(for: episode),
                     detail: severityLabel(change.severity),
+                    source: "User Log",
                     symbol: "arrow.triangle.2.circlepath",
                     destination: .episode(episode)
                 )
@@ -208,8 +298,23 @@ private struct HomeView: View {
                     timestamp: endDate,
                     title: symptomName(for: episode),
                     detail: "Ended",
+                    source: "User Log",
                     symbol: "stop.circle",
                     destination: .episode(episode)
+                )
+            )
+        }
+
+        for summary in healthKit.timelineSummaries {
+            items.append(
+                TodayTimelineItem(
+                    id: summary.id,
+                    timestamp: summary.timestamp,
+                    title: summary.title,
+                    detail: summary.detail,
+                    source: "Apple Health",
+                    symbol: "heart.fill",
+                    destination: .healthData
                 )
             )
         }
@@ -230,6 +335,8 @@ private struct HomeView: View {
                 episode: episode,
                 symptomName: symptomName(for: episode)
             )
+        case .healthData:
+            HealthDataView()
         }
     }
 
@@ -283,6 +390,9 @@ private struct TimelineRow: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Text(item.source)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
 
             Spacer()
@@ -301,12 +411,14 @@ private struct TodayTimelineItem: Identifiable {
     enum Destination {
         case checkIn(DailyCheckIn)
         case episode(SymptomEpisode)
+        case healthData
     }
 
     let id: String
     let timestamp: Date
     let title: String
     let detail: String?
+    let source: String
     let symbol: String
     let destination: Destination
 }

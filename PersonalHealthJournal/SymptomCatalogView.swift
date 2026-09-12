@@ -56,9 +56,23 @@ enum SymptomCatalogSeeder {
                 category: symptom.category,
                 isBuiltIn: true,
                 isFavorite: favoriteIndex != nil,
-                sortOrder: favoriteIndex ?? (100 + catalogIndex)
+                sortOrder: favoriteIndex ?? (100 + catalogIndex),
+                healthKitMappingIdentifier: HealthKitSymptomMapping.mapping(
+                    forLocalName: symptom.name,
+                    isBuiltIn: true
+                )?.identifier.rawValue
             )
             modelContext.insert(definition)
+        }
+
+        for symptom in existingSymptoms where symptom.isBuiltIn {
+            let identifier = HealthKitSymptomMapping.mapping(
+                forLocalName: symptom.name,
+                isBuiltIn: true
+            )?.identifier.rawValue
+            if symptom.healthKitMappingIdentifier != identifier {
+                symptom.healthKitMappingIdentifier = identifier
+            }
         }
 
         if modelContext.hasChanges {

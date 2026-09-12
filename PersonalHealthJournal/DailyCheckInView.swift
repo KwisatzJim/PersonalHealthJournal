@@ -47,9 +47,12 @@ struct DailyCheckInView: View {
 
     @ObservedObject var draft: DailyCheckInDraft
     let initialDate: Date?
+    @AppStorage("saveOverallMoodToAppleHealth") private var saveOverallMood = false
+    @StateObject private var healthKit = HealthKitService()
     @State private var hasAppliedInitialDate = false
     @State private var presentedAlert: PresentedAlert?
     @State private var showingOtherSymptoms = false
+    @State private var isSavingToAppleHealth = false
     @FocusState private var notesAreFocused: Bool
 
     init(draft: DailyCheckInDraft, initialDate: Date? = nil) {
@@ -182,6 +185,7 @@ struct DailyCheckInView: View {
                 Button("Save") {
                     save()
                 }
+                .disabled(isSavingToAppleHealth)
             }
 
             ToolbarItemGroup(placement: .keyboard) {
@@ -274,17 +278,59 @@ struct DailyCheckInView: View {
 
         do {
             try modelContext.save()
-            presentedAlert = PresentedAlert(
-                title: "Check-In Saved",
-                message: "Your check-in was saved on this iPhone.",
-                returnsHome: true
-            )
+            if saveOverallMood, let mood = draft.mood {
+                isSavingToAppleHealth = true
+                Task {
+                    let result = await healthKit.saveStateOfMind(
+                        checkInID: checkIn.id,
+                        timestamp: checkIn.entryDate,
+                        mood: mood
+                    )
+                    isSavingToAppleHealth = false
+                    presentedAlert = stateOfMindAlert(for: result)
+                }
+            } else {
+                presentedAlert = PresentedAlert(
+                    title: "Check-In Saved",
+                    message: "Your check-in was saved on this iPhone.",
+                    returnsHome: true
+                )
+            }
         } catch {
             modelContext.rollback()
             presentedAlert = PresentedAlert(
                 title: "Unable to Save",
                 message: "The check-in could not be saved. Please try again.",
                 returnsHome: false
+            )
+        }
+    }
+
+    private func stateOfMindAlert(for result: HealthKitWriteResult) -> PresentedAlert {
+        switch result {
+        case .saved:
+            PresentedAlert(
+                title: "Check-In Saved",
+                message: "Your check-in was saved locally, and Overall Mood was copied to Apple Health State of Mind.",
+                returnsHome: true
+            )
+        case .alreadyExists:
+            PresentedAlert(
+                title: "Check-In Saved",
+                message: "Your local check-in was updated. Its existing Apple Health State of Mind record was left unchanged, so no duplicate was created.",
+                returnsHome: true
+            )
+        case .notAuthorized:
+            PresentedAlert(
+                title: "Saved Locally Only",
+                message: "Your check-in was saved locally, but State of Mind write access is not enabled.",
+                returnsHome: true
+            )
+        case .unavailable, .failed:
+            PresentedAlert(
+                title: "Saved Locally Only",
+                message: "Your check-in was saved locally, but Overall Mood could not be copied to Apple Health.",
+                returnsHome: true
             )
         }
     }

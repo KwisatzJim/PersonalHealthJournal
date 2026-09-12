@@ -21,6 +21,7 @@
 		B00000000000000000000002 /* StatisticsEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000012 /* StatisticsEngineTests.swift */; };
 		C00000000000000000000001 /* TrendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* TrendsView.swift */; };
 		D00000000000000000000001 /* HealthKitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000011 /* HealthKitService.swift */; };
+		E00000000000000000000001 /* DataSourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000011 /* DataSourcesView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -51,6 +52,7 @@
 		C00000000000000000000011 /* TrendsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrendsView.swift; sourceTree = "<group>"; };
 		D00000000000000000000011 /* HealthKitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitService.swift; sourceTree = "<group>"; };
 		D00000000000000000000012 /* PersonalHealthJournal.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PersonalHealthJournal.entitlements; sourceTree = "<group>"; };
+		E00000000000000000000011 /* DataSourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSourcesView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -97,6 +99,7 @@
 				C00000000000000000000011 /* TrendsView.swift */,
 				D00000000000000000000011 /* HealthKitService.swift */,
 				D00000000000000000000012 /* PersonalHealthJournal.entitlements */,
+				E00000000000000000000011 /* DataSourcesView.swift */,
 			);
 			path = PersonalHealthJournal;
 			sourceTree = "<group>";
@@ -221,6 +224,7 @@
 				B00000000000000000000001 /* StatisticsEngine.swift in Sources */,
 				C00000000000000000000001 /* TrendsView.swift in Sources */,
 				D00000000000000000000001 /* HealthKitService.swift in Sources */,
+				E00000000000000000000001 /* DataSourcesView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -339,6 +343,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Personal Health Journal";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -367,6 +372,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Personal Health Journal";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
