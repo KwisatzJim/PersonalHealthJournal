@@ -791,6 +791,27 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<DailyCheckIn>()).first?.notes, "Must remain")
     }
 
+    func testBackupAcceptsExplicitNoSymptomDailyObservation() throws {
+        let timestamp = date(year: 2026, month: 9, day: 12)
+        let checkInID = UUID(), symptomID = UUID()
+        let backup = HealthJournalBackup(
+            format: HealthJournalBackup.format,
+            metadata: BackupMetadata(createdAt: timestamp, schemaVersion: HealthJournalBackup.schemaVersion,
+                appVersion: "Test", recordCount: 3),
+            checkIns: [CheckInRecord(id: checkInID, entryDate: timestamp, createdAt: timestamp, modifiedAt: timestamp,
+                mood: nil, anxiety: nil, energy: nil, irritability: nil, overwhelmed: nil, motivation: nil,
+                functionalImpact: nil, mentalEffortTolerance: nil, notes: nil)],
+            symptomDefinitions: [SymptomDefinitionRecord(id: symptomID, name: "Headache", category: "Physical",
+                isBuiltIn: true, isFavorite: true, sortOrder: 0, healthKitMappingIdentifier: nil, isActive: true)],
+            observations: [ObservationRecord(id: UUID(), checkInID: checkInID, symptomDefinitionID: symptomID,
+                severity: 0, createdAt: timestamp, modifiedAt: timestamp)],
+            episodes: [], changes: [], medications: [], dosePeriods: [], medicationEvents: [], journalEvents: [],
+            reportMarkers: []
+        )
+
+        XCTAssertNoThrow(try backup.validate())
+    }
+
     func testOverlappingEpisodeAndDoseRangesAreDetectedWithoutChangingRecords() throws {
         let start = date(year: 2026, month: 9, day: 1)
         let symptomID = UUID(), medicationID = UUID()

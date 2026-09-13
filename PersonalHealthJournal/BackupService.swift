@@ -36,61 +36,91 @@ struct HealthJournalBackup: Codable {
         guard format == Self.format, metadata.schemaVersion == Self.schemaVersion else {
             throw BackupError.unsupportedFormat
         }
-        guard metadata.recordCount == calculatedRecordCount else { throw BackupError.invalidContents }
-        try requireUnique(checkIns.map(\.id))
-        try requireUnique(symptomDefinitions.map(\.id))
-        try requireUnique(observations.map(\.id))
-        try requireUnique(episodes.map(\.id))
-        try requireUnique(changes.map(\.id))
-        try requireUnique(medications.map(\.id))
-        try requireUnique(dosePeriods.map(\.id))
-        try requireUnique(medicationEvents.map(\.id))
-        try requireUnique(journalEvents.map(\.id))
-        try requireUnique(reportMarkers.map(\.id))
-        try requireUnique(checkIns.map(\.entryDate))
-        try requireUnique(observations.map { "\($0.checkInID.uuidString)|\($0.symptomDefinitionID.uuidString)" })
-        try requireUnique(reportMarkers.map { "\($0.recordType)|\($0.recordID.uuidString)" })
+        guard metadata.recordCount == calculatedRecordCount else {
+            throw BackupError.invalidContents("The backup says it contains \(metadata.recordCount) records, but \(calculatedRecordCount) were found.")
+        }
+        try requireUnique(checkIns.map(\.id), description: "Daily Check-In identifiers")
+        try requireUnique(symptomDefinitions.map(\.id), description: "symptom identifiers")
+        try requireUnique(observations.map(\.id), description: "daily symptom identifiers")
+        try requireUnique(episodes.map(\.id), description: "symptom episode identifiers")
+        try requireUnique(changes.map(\.id), description: "symptom change identifiers")
+        try requireUnique(medications.map(\.id), description: "medication identifiers")
+        try requireUnique(dosePeriods.map(\.id), description: "dose-period identifiers")
+        try requireUnique(medicationEvents.map(\.id), description: "medication-event identifiers")
+        try requireUnique(journalEvents.map(\.id), description: "life-event identifiers")
+        try requireUnique(reportMarkers.map(\.id), description: "report-marker identifiers")
+        try requireUnique(checkIns.map(\.entryDate), description: "Daily Check-In dates")
+        try requireUnique(observations.map { "\($0.checkInID.uuidString)|\($0.symptomDefinitionID.uuidString)" },
+            description: "Daily Check-In symptom selections")
+        try requireUnique(reportMarkers.map { "\($0.recordType)|\($0.recordID.uuidString)" },
+            description: "report selections")
 
         let checkInIDs = Set(checkIns.map(\.id))
         let symptomIDs = Set(symptomDefinitions.map(\.id))
         let episodeIDs = Set(episodes.map(\.id))
         let medicationIDs = Set(medications.map(\.id))
-        guard observations.allSatisfy({ checkInIDs.contains($0.checkInID) && symptomIDs.contains($0.symptomDefinitionID) }),
-              episodes.allSatisfy({ symptomIDs.contains($0.symptomDefinitionID) }),
-              changes.allSatisfy({ episodeIDs.contains($0.episodeID) }),
-              dosePeriods.allSatisfy({ medicationIDs.contains($0.medicationID) }),
+        guard observations.allSatisfy({ checkInIDs.contains($0.checkInID) && symptomIDs.contains($0.symptomDefinitionID) }) else {
+            throw BackupError.invalidRelationships("A Daily Check-In symptom refers to a missing check-in or symptom.")
+        }
+        guard episodes.allSatisfy({ symptomIDs.contains($0.symptomDefinitionID) }) else {
+            throw BackupError.invalidRelationships("A symptom episode refers to a missing symptom.")
+        }
+        guard changes.allSatisfy({ episodeIDs.contains($0.episodeID) }) else {
+            throw BackupError.invalidRelationships("A severity change refers to a missing symptom episode.")
+        }
+        guard dosePeriods.allSatisfy({ medicationIDs.contains($0.medicationID) }),
               medicationEvents.allSatisfy({ medicationIDs.contains($0.medicationID) }) else {
-            throw BackupError.invalidRelationships
+            throw BackupError.invalidRelationships("A dose period or medication event refers to a missing medication.")
         }
         let markerTargets: [String: Set<UUID>] = [
             "dailyCheckIn": checkInIDs,
             "medicationEvent": Set(medicationEvents.map(\.id))
         ]
         guard reportMarkers.allSatisfy({ markerTargets[$0.recordType]?.contains($0.recordID) == true }) else {
-            throw BackupError.invalidRelationships
+            throw BackupError.invalidRelationships("A report selection refers to a record that no longer exists.")
         }
 
-        guard checkIns.allSatisfy({
-                  ($0.mood == nil || (1...5).contains($0.mood!))
-                      && ($0.anxiety == nil || (0...3).contains($0.anxiety!))
-                      && ($0.energy == nil || (1...5).contains($0.energy!))
-                      && ($0.irritability == nil || (0...3).contains($0.irritability!))
-                      && ($0.overwhelmed == nil || (0...3).contains($0.overwhelmed!))
-                      && ($0.motivation == nil || (1...5).contains($0.motivation!))
-                      && ($0.functionalImpact == nil || (0...4).contains($0.functionalImpact!))
-                      && ($0.mentalEffortTolerance == nil || (0...3).contains($0.mentalEffortTolerance!))
-              }),
-              observations.allSatisfy({ (1...3).contains($0.severity) }),
-              changes.allSatisfy({ (1...3).contains($0.severity) }),
-              symptomDefinitions.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
-              medications.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
-              dosePeriods.allSatisfy({
-                  !$0.doseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                      && ($0.endDate == nil || $0.endDate! >= $0.startDate)
-              }),
-              episodes.allSatisfy({ $0.endDate == nil || $0.endDate! >= $0.startDate }),
-              journalEvents.allSatisfy({ $0.impact == nil || (1...3).contains($0.impact!) }) else {
-            throw BackupError.invalidContents
+        for checkIn in checkIns {
+            let day = checkIn.entryDate.formatted(date: .abbreviated, time: .omitted)
+            let fields: [(String, Int?, ClosedRange<Int>)] = [
+                ("Mood", checkIn.mood, 1...5), ("Anxiety", checkIn.anxiety, 0...3),
+                ("Energy", checkIn.energy, 1...5), ("Irritability", checkIn.irritability, 0...3),
+                ("Feeling Overwhelmed", checkIn.overwhelmed, 0...3),
+                ("Motivation", checkIn.motivation, 1...5),
+                ("Impact on Normal Activities", checkIn.functionalImpact, 0...4),
+                ("Mental Effort Tolerance", checkIn.mentalEffortTolerance, 0...3)
+            ]
+            if let invalid = fields.first(where: { value in value.1.map { !value.2.contains($0) } ?? false }) {
+                throw BackupError.invalidContents("Daily Check-In on \(day) has \(invalid.0) value \(invalid.1!), outside \(invalid.2.lowerBound)–\(invalid.2.upperBound).")
+            }
+        }
+        if let observation = observations.first(where: { !(0...3).contains($0.severity) }) {
+            throw BackupError.invalidContents("A Daily Check-In symptom has severity \(observation.severity), outside 0–3.")
+        }
+        if let change = changes.first(where: { !(1...3).contains($0.severity) }) {
+            throw BackupError.invalidContents("A symptom episode change has severity \(change.severity), outside 1–3.")
+        }
+        if symptomDefinitions.contains(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            throw BackupError.invalidContents("A symptom has an empty name.")
+        }
+        if medications.contains(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            throw BackupError.invalidContents("A medication has an empty name.")
+        }
+        if let period = dosePeriods.first(where: { $0.doseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            throw BackupError.invalidContents("A medication dose beginning \(period.startDate.formatted(date: .abbreviated, time: .omitted)) has an empty dose.")
+        }
+        if let period = dosePeriods.first(where: { period in
+            period.endDate.map { $0 < period.startDate } ?? false
+        }) {
+            throw BackupError.invalidContents("A medication dose ending \(period.endDate!.formatted(date: .abbreviated, time: .omitted)) ends before it begins.")
+        }
+        if let episode = episodes.first(where: { episode in
+            episode.endDate.map { $0 < episode.startDate } ?? false
+        }) {
+            throw BackupError.invalidContents("A symptom episode ending \(episode.endDate!.formatted(date: .abbreviated, time: .omitted)) ends before it begins.")
+        }
+        if let event = journalEvents.first(where: { $0.impact.map { !(1...3).contains($0) } ?? false }) {
+            throw BackupError.invalidContents("A life event on \(event.timestamp.formatted(date: .abbreviated, time: .omitted)) has impact \(event.impact!), outside 1–3.")
         }
 
         for (index, episode) in episodes.enumerated() {
@@ -98,19 +128,25 @@ struct HealthJournalBackup: Codable {
                 $0.symptomDefinitionID == episode.symptomDefinitionID
                     && DataIntegrityRules.rangesOverlap(start: episode.startDate, end: episode.endDate,
                         otherStart: $0.startDate, otherEnd: $0.endDate)
-            }) else { throw BackupError.invalidContents }
+            }) else {
+                let name = symptomDefinitions.first { $0.id == episode.symptomDefinitionID }?.name ?? "Unknown symptom"
+                throw BackupError.invalidContents("\(name) has overlapping symptom episodes. Edit or end one of those episodes before backing up.")
+            }
         }
         for (index, period) in dosePeriods.enumerated() {
             guard !dosePeriods.dropFirst(index + 1).contains(where: {
                 $0.medicationID == period.medicationID
                     && DataIntegrityRules.rangesOverlap(start: period.startDate, end: period.endDate,
                         otherStart: $0.startDate, otherEnd: $0.endDate)
-            }) else { throw BackupError.invalidContents }
+            }) else {
+                let name = medications.first { $0.id == period.medicationID }?.name ?? "Unknown medication"
+                throw BackupError.invalidContents("\(name) has overlapping dose periods. Adjust one of those date ranges before backing up.")
+            }
         }
     }
 
-    private func requireUnique<Value: Hashable>(_ ids: [Value]) throws {
-        guard Set(ids).count == ids.count else { throw BackupError.duplicateIdentifiers }
+    private func requireUnique<Value: Hashable>(_ ids: [Value], description: String) throws {
+        guard Set(ids).count == ids.count else { throw BackupError.duplicateIdentifiers(description) }
     }
 }
 
@@ -154,16 +190,16 @@ struct ReportMarkerRecord: Codable, Equatable {
 }
 
 enum BackupError: LocalizedError {
-    case passwordRequired, unsupportedFormat, invalidContents, invalidRelationships
-    case duplicateIdentifiers, authenticationFailed, verificationFailed
+    case passwordRequired, unsupportedFormat, authenticationFailed, verificationFailed
+    case invalidContents(String), invalidRelationships(String), duplicateIdentifiers(String)
 
     var errorDescription: String? {
         switch self {
         case .passwordRequired: "Enter a backup password with at least 8 characters."
         case .unsupportedFormat: "This is not a supported Personal Health Journal backup."
-        case .invalidContents: "The backup metadata does not match its contents."
-        case .invalidRelationships: "The backup contains missing or invalid record relationships."
-        case .duplicateIdentifiers: "The backup contains duplicate record identifiers."
+        case .invalidContents(let detail): detail
+        case .invalidRelationships(let detail): detail
+        case .duplicateIdentifiers(let detail): "The backup contains duplicate \(detail)."
         case .authenticationFailed: "The password is incorrect or the backup has been altered."
         case .verificationFailed: "The saved backup could not be verified."
         }

@@ -63,7 +63,7 @@ struct BackupView: View {
 
             Section {
                 SecureField("Backup Password", text: $password)
-                    .textContentType(.newPassword)
+                    .textContentType(.password)
             } header: {
                 Text("Encryption Password")
             } footer: {
@@ -249,7 +249,7 @@ private struct EncryptedBackupDocument: FileDocument {
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else {
-            throw BackupError.invalidContents
+            throw BackupError.invalidContents("The selected backup file is empty.")
         }
         self.data = data
     }
