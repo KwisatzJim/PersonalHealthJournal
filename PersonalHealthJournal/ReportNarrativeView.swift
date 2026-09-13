@@ -123,10 +123,10 @@ struct ReportNarrativeSection: View {
         isPresentingPreview = true
     }
 
-    private func generate() {
+    private func generate(reviewedRoute: AIRoutingDecision) {
         guard let requestDraft else { return }
         isGenerating = true
-        let approved = AIRequestApproval.approve(requestDraft)
+        let approved = AIRequestApproval.approve(requestDraft, for: reviewedRoute)
         Task {
             do {
                 let response = try await RoutedAIService().respond(to: approved)

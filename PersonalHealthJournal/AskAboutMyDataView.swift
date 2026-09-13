@@ -426,10 +426,10 @@ struct AskAboutMyDataView: View {
         return dailyRecords + episodeRecords
     }
 
-    private func answer() {
+    private func answer(reviewedRoute: AIRoutingDecision) {
         guard let requestDraft else { return }
         isContinuing = true
-        let approved = AIRequestApproval.approve(requestDraft)
+        let approved = AIRequestApproval.approve(requestDraft, for: reviewedRoute)
         Task {
             do {
                 let response = try await RoutedAIService().respond(to: approved)

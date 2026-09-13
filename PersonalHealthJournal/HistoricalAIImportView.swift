@@ -180,9 +180,9 @@ struct HistoricalAIImportView: View {
         }
     }
 
-    private func generateSuggestions() {
+    private func generateSuggestions(reviewedRoute: AIRoutingDecision) {
         guard let requestDraft else { return }
-        let approvedRequest = AIRequestApproval.approve(requestDraft)
+        let approvedRequest = AIRequestApproval.approve(requestDraft, for: reviewedRoute)
         isGenerating = true
         Task {
             do {

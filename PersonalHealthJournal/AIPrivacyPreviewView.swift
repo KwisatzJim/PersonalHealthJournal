@@ -3,10 +3,40 @@ import SwiftUI
 struct AIPrivacyPreviewView: View {
     let request: AIRequestDraft
     let isContinuing: Bool
-    let onContinue: () -> Void
+    let onContinue: (AIRoutingDecision) -> Void
     @State private var showsExactPayload = false
+    @State private var plannedRoute: AIRoutingDecision?
+
+    init(
+        request: AIRequestDraft,
+        isContinuing: Bool,
+        onContinue: @escaping (AIRoutingDecision) -> Void
+    ) {
+        self.request = request
+        self.isContinuing = isContinuing
+        self.onContinue = onContinue
+        _plannedRoute = State(initialValue: AIRequestRoutingPreview.decision(for: request))
+    }
 
     var body: some View {
+        if let plannedRoute {
+            Section("Planned Processing") {
+                Label(
+                    plannedRoute.tier.label,
+                    systemImage: plannedRoute.tier == .onDeviceApple ? "apple.intelligence" : "iphone"
+                )
+                Text(plannedRoute.reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                if plannedRoute.tier == .chatGPT {
+                    Label("Information would leave Apple's environment.", systemImage: "network")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+
         Section {
             Text("Review everything this AI request will include before continuing.")
 
@@ -48,9 +78,10 @@ struct AIPrivacyPreviewView: View {
 
         Section {
             Button(isContinuing ? "Continuing…" : "Continue") {
-                onContinue()
+                guard let plannedRoute else { return }
+                onContinue(plannedRoute)
             }
-            .disabled(isContinuing)
+            .disabled(isContinuing || plannedRoute == nil)
             .frame(maxWidth: .infinity)
         } footer: {
             Text("Continue is required for every AI request. There is no option to skip this preview.")

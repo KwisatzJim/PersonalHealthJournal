@@ -1,0 +1,79 @@
+# Personal Health Journal
+
+Personal Health Journal is a local-first iPhone app for recording daily health information, symptoms, medications, notable events, and Apple Health summaries. It provides trends, clinician-oriented reports, encrypted backups, portable exports, and privacy-reviewed AI-assisted analysis.
+
+The journal database remains the authoritative source. AI features analyze only information assembled from the database and authorized Apple Health data; they do not replace or modify those records.
+
+## Current development status
+
+The original implementation is complete through Phase 46. Phase 47, the AI Architecture Refactor, is in progress.
+
+Implemented Phase 47 milestones:
+
+- Central model-routing service with local, on-device Apple, Apple Private Cloud Compute, and ChatGPT tiers.
+- On-device Apple Foundation Models support on eligible iOS 26 devices.
+- Local semantic retrieval for relevant journal excerpts.
+- Structured, readable AI Analysis and Ask About My Data results.
+- Collapsible exact request payload in the mandatory privacy preview.
+- Runtime network and Apple Intelligence availability checks with readable fallback reasons.
+- Provider-specific adapter boundaries and separate consent requirements for ChatGPT.
+- Planned provider and routing reason shown before approval.
+- Approval pinned to the reviewed provider; changed availability requires another review.
+- Privacy-safe routing diagnostics log only the selected tier and operation type.
+- Private Cloud Compute limits or temporary failures fall back locally without contacting ChatGPT.
+- Routing considers both record count and estimated payload size, preserving room in the on-device model's context window.
+- Provider responses are checked for the reviewed request, expected tier, and usable content before display.
+- Offline requests stay local and explain when connectivity prevents Private Cloud Compute use.
+
+Private Cloud Compute is not enabled in the current Xcode 26/iOS 26 build. Apple now documents `PrivateCloudComputeLanguageModel` as an iOS 27-or-later beta that requires an Apple-approved managed entitlement. Requesting that entitlement requires the Account Holder of a paid Apple Developer Program membership; a free Personal Team account is not sufficient under the current process. ChatGPT is not enabled in this checkout. A production ChatGPT integration must use a secure server boundary and must never embed a normal OpenAI API key in the iPhone app.
+
+## Privacy and AI behavior
+
+- Core journaling works without an AI provider or network connection.
+- Automatic routing never escalates a failed Apple/local request to ChatGPT.
+- Every AI request has a review screen showing included and excluded information.
+- Journal text is included only when local retrieval identifies relevant excerpts for the question.
+- Raw Apple Health measurements and unselected journal records are excluded from AI requests.
+- ChatGPT requires a separate provider-specific review and explicit approval.
+- AI output is informational and is not a diagnosis or a substitute for medical care.
+- Diagnostic logs exclude questions, journal text, health values, payloads, and AI responses.
+
+## Project structure
+
+- `PersonalHealthJournal/` — SwiftUI application, SwiftData models, services, reports, backup, and export code.
+- `PersonalHealthJournalTests/` — XCTest regression coverage.
+- `Personal Health Journal — Codex Implementation Plan.md` — original phased implementation plan.
+- `Personal Health Journal — Implementation Plan Update After Phase 46.md` — current plan for Phases 47–51.
+- `Personal Health Journal — Product Specification - Codex Blueprint.md` — product specification.
+
+## Requirements
+
+- macOS with Xcode 26 or later.
+- iOS 17 or later deployment target.
+- An iPhone or installed iOS Simulator runtime for running tests.
+- Eligible iOS 26 hardware with Apple Intelligence enabled for on-device Foundation Models.
+
+No third-party package dependency or cloud account is currently required.
+
+## Build and test
+
+Open `PersonalHealthJournal.xcodeproj` in Xcode and select the `PersonalHealthJournal` scheme.
+
+The current command-line compile check for the app and test target is:
+
+```sh
+xcodebuild -project PersonalHealthJournal.xcodeproj \
+  -scheme PersonalHealthJournal \
+  -destination 'generic/platform=iOS' \
+  -configuration Debug \
+  -derivedDataPath /tmp/PersonalHealthJournalTestsDerivedData \
+  CODE_SIGNING_ALLOWED=NO \
+  EXCLUDED_SOURCE_FILE_NAMES=Assets.xcassets \
+  build-for-testing
+```
+
+Run the XCTest suite on an installed simulator or connected device. If parallel simulator clones fail with `launchSession should not be nil`, retry with `-parallel-testing-enabled NO` before treating it as an application failure.
+
+## Development approach
+
+Changes are implemented as small, testable milestones. Preserve existing stored data and working behavior, keep migrations non-destructive, build after meaningful changes, and confirm user-facing behavior on the current development app before moving forward.

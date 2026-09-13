@@ -1,10 +1,11 @@
 import Foundation
 import Network
+import OSLog
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
 
-enum AITier: String, Codable, Equatable {
+enum AITier: String, Codable, Equatable, Hashable {
     case journalOnly
     case onDeviceApple
     case privateCloudCompute
@@ -33,19 +34,22 @@ struct AIProviderAvailability: Equatable {
     let chatGPT: Bool
     let network: Bool
     let onDeviceAppleExplanation: String?
+    let privateCloudComputeExplanation: String?
 
     init(
         onDeviceApple: Bool,
         privateCloudCompute: Bool,
         chatGPT: Bool,
         network: Bool,
-        onDeviceAppleExplanation: String? = nil
+        onDeviceAppleExplanation: String? = nil,
+        privateCloudComputeExplanation: String? = nil
     ) {
         self.onDeviceApple = onDeviceApple
         self.privateCloudCompute = privateCloudCompute
         self.chatGPT = chatGPT
         self.network = network
         self.onDeviceAppleExplanation = onDeviceAppleExplanation
+        self.privateCloudComputeExplanation = privateCloudComputeExplanation
     }
 
     static var current: AIProviderAvailability {
@@ -57,7 +61,9 @@ struct AIProviderAvailability: Equatable {
             // This checkout has no ChatGPT client or credential store yet.
             chatGPT: false,
             network: AINetworkMonitor.shared.isConnected,
-            onDeviceAppleExplanation: appleStatus.explanation
+            onDeviceAppleExplanation: appleStatus.explanation,
+            // Apple's PCC model is a managed-entitlement beta beginning with iOS 27.
+            privateCloudComputeExplanation: "Apple Private Cloud Compute requires iOS 27 or later and an Apple-approved managed entitlement."
         )
     }
 }
@@ -89,20 +95,63 @@ struct AIRoutingDecision: Equatable {
     let reason: String
 }
 
+/// Intentionally contains no request text, dates, values, or generated output.
+struct AIRoutingDiagnosticRecord: Equatable {
+    let tier: AITier
+    let purpose: AIRequestPurpose
+}
+
+enum AIRoutingDiagnostics {
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "PersonalHealthJournal",
+        category: "AIRouting"
+    )
+
+    static func record(decision: AIRoutingDecision, purpose: AIRequestPurpose) -> AIRoutingDiagnosticRecord {
+        let record = AIRoutingDiagnosticRecord(tier: decision.tier, purpose: purpose)
+        logger.info(
+            "Selected AI tier: \(record.tier.rawValue, privacy: .public); operation: \(record.purpose.rawValue, privacy: .public)"
+        )
+        return record
+    }
+}
+
 enum AIModelRouter {
     // These rows are concise aggregates, not raw journal or HealthKit records.
     // Sixty accommodates a normal 30-day Overall analysis without forcing it
     // away from the on-device model.
     static let practicalOnDeviceAggregateLimit = 60
+    // The on-device model has a 4K-token context. Keep room for generated output
+    // and framework overhead instead of filling the entire context with input.
+    static let practicalOnDeviceInputTokenLimit = 3_000
 
     static func selectTier(
         for request: ApprovedAIRequest,
         availability: AIProviderAvailability,
         analysisLevel: AIAnalysisLevel = .automatic
     ) throws -> AIRoutingDecision {
+        let decision = try selectUnpinnedTier(
+            for: request,
+            availability: availability,
+            analysisLevel: analysisLevel
+        )
+        guard request.approvedTier == nil || request.approvedTier == decision.tier else {
+            throw AIServiceError.routingChangedSinceApproval
+        }
+        return decision
+    }
+
+    private static func selectUnpinnedTier(
+        for request: ApprovedAIRequest,
+        availability: AIProviderAvailability,
+        analysisLevel: AIAnalysisLevel
+    ) throws -> AIRoutingDecision {
         if analysisLevel == .deeperChatGPT {
             guard availability.chatGPT, availability.network else {
                 throw AIServiceError.requestedProviderUnavailable
+            }
+            guard request.authorizesThirdPartyTransfer(to: .chatGPT) else {
+                throw AIServiceError.thirdPartyConsentRequired
             }
             return AIRoutingDecision(tier: .chatGPT, reason: "The user explicitly requested deeper ChatGPT analysis.")
         }
@@ -122,7 +171,10 @@ enum AIModelRouter {
 
         let aggregateCount = (request.draft.analysis?.aggregates.count ?? 0)
             + (request.draft.analysis?.relevantJournalExcerpts.count ?? 0)
-        if aggregateCount <= practicalOnDeviceAggregateLimit, availability.onDeviceApple {
+        let estimatedInputTokens = estimateInputTokens(in: request.draft.privacyPreview)
+        let exceedsOnDevicePolicy = aggregateCount > practicalOnDeviceAggregateLimit
+            || estimatedInputTokens > practicalOnDeviceInputTokenLimit
+        if !exceedsOnDevicePolicy, availability.onDeviceApple {
             return AIRoutingDecision(tier: .onDeviceApple, reason: "The request fits the practical on-device context limit.")
         }
         if availability.privateCloudCompute, availability.network {
@@ -130,7 +182,18 @@ enum AIModelRouter {
         }
 
         // Automatic routing deliberately stays local rather than crossing into ChatGPT.
-        let appleExplanation = availability.onDeviceAppleExplanation ?? "No eligible Apple model is available."
+        let appleExplanation: String
+        if exceedsOnDevicePolicy {
+            if !availability.network {
+                appleExplanation = "No network connection is available for Apple Private Cloud Compute."
+            } else {
+                appleExplanation = availability.privateCloudComputeExplanation
+                    ?? "Apple Private Cloud Compute is currently unavailable."
+            }
+        } else {
+            appleExplanation = availability.onDeviceAppleExplanation
+                ?? "No eligible on-device Apple model is available."
+        }
         return AIRoutingDecision(tier: .journalOnly, reason: "\(appleExplanation) Local journal analysis was used instead.")
     }
 
@@ -140,6 +203,26 @@ enum AIModelRouter {
             || normalized.contains("which day")
             || normalized.contains("what day")
             || normalized.contains("what date")
+    }
+
+    /// A deliberately conservative local estimate used only for routing. The
+    /// actual model remains responsible for enforcing its precise token limit.
+    static func estimateInputTokens(in text: String) -> Int {
+        max(1, (text.utf8.count + 3) / 4)
+    }
+}
+
+enum AIRequestRoutingPreview {
+    static func decision(
+        for draft: AIRequestDraft,
+        availability: AIProviderAvailability = .current,
+        analysisLevel: AIAnalysisLevel = .automatic
+    ) -> AIRoutingDecision? {
+        try? AIModelRouter.selectTier(
+            for: AIRequestApproval.approve(draft),
+            availability: availability,
+            analysisLevel: analysisLevel
+        )
     }
 }
 
@@ -307,10 +390,23 @@ struct AIRequestDraft: Equatable {
 struct ApprovedAIRequest: Equatable {
     let draft: AIRequestDraft
     let approvedAt: Date
+    let approvedTier: AITier?
+    private let authorizedThirdPartyTiers: Set<AITier>
 
-    fileprivate init(draft: AIRequestDraft, approvedAt: Date) {
+    fileprivate init(
+        draft: AIRequestDraft,
+        approvedAt: Date,
+        approvedTier: AITier? = nil,
+        authorizedThirdPartyTiers: Set<AITier> = []
+    ) {
         self.draft = draft
         self.approvedAt = approvedAt
+        self.approvedTier = approvedTier
+        self.authorizedThirdPartyTiers = authorizedThirdPartyTiers
+    }
+
+    func authorizesThirdPartyTransfer(to tier: AITier) -> Bool {
+        authorizedThirdPartyTiers.contains(tier)
     }
 }
 
@@ -355,6 +451,24 @@ enum AIRequestApproval {
     static func approve(_ draft: AIRequestDraft, at date: Date = .now) -> ApprovedAIRequest {
         ApprovedAIRequest(draft: draft, approvedAt: date)
     }
+
+    static func approve(
+        _ draft: AIRequestDraft,
+        for reviewedRoute: AIRoutingDecision,
+        at date: Date = .now
+    ) -> ApprovedAIRequest {
+        ApprovedAIRequest(draft: draft, approvedAt: date, approvedTier: reviewedRoute.tier)
+    }
+
+    /// This must only be called after a provider-specific preview and affirmative user action.
+    static func approveForChatGPT(_ draft: AIRequestDraft, at date: Date = .now) -> ApprovedAIRequest {
+        ApprovedAIRequest(
+            draft: draft,
+            approvedAt: date,
+            approvedTier: .chatGPT,
+            authorizedThirdPartyTiers: [.chatGPT]
+        )
+    }
 }
 
 struct HistoricalAIProposal: Identifiable, Equatable {
@@ -381,14 +495,40 @@ struct AIAnalysisPresentation: Equatable {
     let limitations: [String]
 }
 
+enum AIProviderResponseValidator {
+    static func validate(
+        _ response: AIServiceResponse,
+        for request: ApprovedAIRequest,
+        expectedTier: AITier
+    ) throws -> AIServiceResponse {
+        guard response.requestID == request.draft.id,
+              response.tier == expectedTier,
+              let text = response.analysisText,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AIServiceError.invalidProviderResponse
+        }
+        return response
+    }
+}
+
 protocol AIService {
     func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse
 }
 
-enum AIServiceError: LocalizedError {
+/// A cloud implementation must declare its destination so it cannot be inserted
+/// into the wrong routing slot by accident.
+protocol AIProviderAdapter: AIService {
+    var tier: AITier { get }
+}
+
+enum AIServiceError: LocalizedError, Equatable {
     case unsupportedPurpose
     case requestedProviderUnavailable
     case providerUnavailable
+    case thirdPartyConsentRequired
+    case providerAdapterMismatch
+    case routingChangedSinceApproval
+    case invalidProviderResponse
 
     var errorDescription: String? {
         switch self {
@@ -398,6 +538,14 @@ enum AIServiceError: LocalizedError {
             "The requested AI provider is not configured or currently available. No information was sent."
         case .providerUnavailable:
             "The selected AI provider is not currently available."
+        case .thirdPartyConsentRequired:
+            "ChatGPT requires a separate review and explicit approval. No information was sent."
+        case .providerAdapterMismatch:
+            "The configured AI provider does not match the selected destination. No information was sent."
+        case .routingChangedSinceApproval:
+            "AI availability changed after the preview. Review the request again before continuing. No information was sent."
+        case .invalidProviderResponse:
+            "The selected AI provider returned an incomplete response. Your journal data was not changed."
         }
     }
 }
@@ -406,10 +554,19 @@ enum AIServiceError: LocalizedError {
 struct RoutedAIService: AIService {
     let availability: AIProviderAvailability
     var analysisLevel: AIAnalysisLevel = .automatic
+    let privateCloudAdapter: (any AIProviderAdapter)?
+    let chatGPTAdapter: (any AIProviderAdapter)?
 
-    init(availability: AIProviderAvailability = .current, analysisLevel: AIAnalysisLevel = .automatic) {
+    init(
+        availability: AIProviderAvailability = .current,
+        analysisLevel: AIAnalysisLevel = .automatic,
+        privateCloudAdapter: (any AIProviderAdapter)? = nil,
+        chatGPTAdapter: (any AIProviderAdapter)? = nil
+    ) {
         self.availability = availability
         self.analysisLevel = analysisLevel
+        self.privateCloudAdapter = privateCloudAdapter
+        self.chatGPTAdapter = chatGPTAdapter
     }
 
     func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
@@ -418,6 +575,7 @@ struct RoutedAIService: AIService {
             availability: availability,
             analysisLevel: analysisLevel
         )
+        _ = AIRoutingDiagnostics.record(decision: decision, purpose: request.draft.purpose)
 
         switch decision.tier {
         case .journalOnly:
@@ -426,17 +584,53 @@ struct RoutedAIService: AIService {
             return response
         case .onDeviceApple:
             do {
-                return try await AppleFoundationModelAIService().respond(to: request)
+                let response = try await AppleFoundationModelAIService().respond(to: request)
+                return try AIProviderResponseValidator.validate(
+                    response,
+                    for: request,
+                    expectedTier: .onDeviceApple
+                )
             } catch {
                 // Foundation Models failure must not break the journal or trigger a cloud transfer.
                 var response = try await localService(for: request).respond(to: request)
                 response.providerNote = "Apple Intelligence could not complete this request. Local journal analysis was used instead; no cloud provider was contacted."
                 return response
             }
-        case .privateCloudCompute, .chatGPT:
-            // These adapters are intentionally not fabricated when their APIs/clients are absent.
-            throw AIServiceError.providerUnavailable
+        case .privateCloudCompute:
+            do {
+                return try await respond(using: privateCloudAdapter, expectedTier: .privateCloudCompute, to: request)
+            } catch {
+                // PCC limits and temporary failures stay inside the Apple/local boundary.
+                let fallback = AIRoutingDecision(
+                    tier: .journalOnly,
+                    reason: "Apple Private Cloud Compute could not complete this request. Local journal analysis was used instead; ChatGPT was not contacted."
+                )
+                _ = AIRoutingDiagnostics.record(decision: fallback, purpose: request.draft.purpose)
+                var response = try await localService(for: request).respond(to: request)
+                response.providerNote = fallback.reason
+                return response
+            }
+        case .chatGPT:
+            guard request.authorizesThirdPartyTransfer(to: .chatGPT) else {
+                throw AIServiceError.thirdPartyConsentRequired
+            }
+            return try await respond(using: chatGPTAdapter, expectedTier: .chatGPT, to: request)
         }
+    }
+
+    private func respond(
+        using adapter: (any AIProviderAdapter)?,
+        expectedTier: AITier,
+        to request: ApprovedAIRequest
+    ) async throws -> AIServiceResponse {
+        guard let adapter else { throw AIServiceError.providerUnavailable }
+        guard adapter.tier == expectedTier else { throw AIServiceError.providerAdapterMismatch }
+        let response = try await adapter.respond(to: request)
+        return try AIProviderResponseValidator.validate(
+            response,
+            for: request,
+            expectedTier: expectedTier
+        )
     }
 
     private func localService(for request: ApprovedAIRequest) -> any AIService {

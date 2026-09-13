@@ -337,10 +337,10 @@ struct AIAnalysisView: View {
         step = .privacyPreview
     }
 
-    private func analyze() {
+    private func analyze(reviewedRoute: AIRoutingDecision) {
         guard let requestDraft else { return }
         isContinuing = true
-        let approved = AIRequestApproval.approve(requestDraft)
+        let approved = AIRequestApproval.approve(requestDraft, for: reviewedRoute)
         Task {
             do {
                 let response = try await RoutedAIService().respond(to: approved)
