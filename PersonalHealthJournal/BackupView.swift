@@ -11,7 +11,6 @@ struct BackupView: View {
     @AppStorage("mostRecentBackupFailureMessage") private var mostRecentBackupFailureMessage = ""
 
     @State private var password = ""
-    @State private var confirmation = ""
     @State private var sharedBackup: SharedBackup?
     @State private var iCloudDocument: EncryptedBackupDocument?
     @State private var pendingRestore: HealthJournalBackup?
@@ -65,8 +64,6 @@ struct BackupView: View {
             Section {
                 SecureField("Backup Password", text: $password)
                     .textContentType(.newPassword)
-                SecureField("Confirm Password", text: $confirmation)
-                    .textContentType(.newPassword)
             } header: {
                 Text("Encryption Password")
             } footer: {
@@ -79,14 +76,14 @@ struct BackupView: View {
                 } label: {
                     Label("Back Up Now", systemImage: "externaldrive.badge.plus")
                 }
-                .disabled(isWorking || password.count < 8 || password != confirmation)
+                .disabled(isWorking || password.count < 8)
 
                 Button {
                     prepareICloudBackup()
                 } label: {
                     Label("Save to iCloud Drive", systemImage: "icloud.and.arrow.up")
                 }
-                .disabled(isWorking || password.count < 8 || password != confirmation)
+                .disabled(isWorking || password.count < 8)
 
                 Button {
                     isChoosingBackup = true
@@ -142,10 +139,6 @@ struct BackupView: View {
     }
 
     private func createBackup() {
-        guard password == confirmation else {
-            errorMessage = "The password confirmation does not match."
-            return
-        }
         isWorking = true
         do {
             let backup = try BackupService.capture(from: modelContext)
@@ -164,10 +157,6 @@ struct BackupView: View {
     }
 
     private func prepareICloudBackup() {
-        guard password == confirmation else {
-            errorMessage = "The password confirmation does not match."
-            return
-        }
         isWorking = true
         do {
             let backup = try BackupService.capture(from: modelContext)
