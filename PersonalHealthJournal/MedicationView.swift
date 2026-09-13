@@ -265,6 +265,7 @@ private struct DosePeriodEditorView: View {
     @State private var hasEndDate = false
     @State private var endDate = Date.now
     @State private var errorMessage: String?
+    @State private var isSaving = false
 
     var body: some View {
         NavigationStack {
@@ -299,7 +300,7 @@ private struct DosePeriodEditorView: View {
 
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { save() }
-                        .disabled(trimmedDose.isEmpty)
+                        .disabled(trimmedDose.isEmpty || isSaving)
                 }
             }
             .onChange(of: startDate) {
@@ -327,6 +328,22 @@ private struct DosePeriodEditorView: View {
     }
 
     private func save() {
+        guard !isSaving else { return }
+        let proposedEnd = recordsDoseChange || !hasEndDate ? nil : endDate
+        let periodsRemainingAfterAutomaticClose = allDosePeriods.filter {
+            !(recordsDoseChange && $0.medicationID == medication.id
+                && $0.endDate == nil && $0.startDate < startDate)
+        }
+        guard !DataIntegrityRules.hasOverlappingDosePeriod(
+            medicationID: medication.id,
+            start: startDate,
+            end: proposedEnd,
+            periods: periodsRemainingAfterAutomaticClose
+        ) else {
+            errorMessage = "This medication already has a dose period during those dates. Edit the existing period instead."
+            return
+        }
+        isSaving = true
         if recordsDoseChange {
             let calendar = Calendar.autoupdatingCurrent
             let precedingDay = calendar.date(byAdding: .day, value: -1, to: startDate)
@@ -346,7 +363,7 @@ private struct DosePeriodEditorView: View {
                 doseText: trimmedDose,
                 frequencyText: frequencyText.trimmingCharacters(in: .whitespacesAndNewlines),
                 startDate: startDate,
-                endDate: recordsDoseChange || !hasEndDate ? nil : endDate
+                endDate: proposedEnd
             )
         )
         medication.modifiedAt = .now
@@ -356,6 +373,7 @@ private struct DosePeriodEditorView: View {
             dismiss()
         } catch {
             modelContext.rollback()
+            isSaving = false
             errorMessage = "The dose period could not be saved. Please try again."
         }
     }

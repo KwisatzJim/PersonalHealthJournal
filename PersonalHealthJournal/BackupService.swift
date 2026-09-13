@@ -47,6 +47,9 @@ struct HealthJournalBackup: Codable {
         try requireUnique(medicationEvents.map(\.id))
         try requireUnique(journalEvents.map(\.id))
         try requireUnique(reportMarkers.map(\.id))
+        try requireUnique(checkIns.map(\.entryDate))
+        try requireUnique(observations.map { "\($0.checkInID.uuidString)|\($0.symptomDefinitionID.uuidString)" })
+        try requireUnique(reportMarkers.map { "\($0.recordType)|\($0.recordID.uuidString)" })
 
         let checkInIDs = Set(checkIns.map(\.id))
         let symptomIDs = Set(symptomDefinitions.map(\.id))
@@ -66,9 +69,47 @@ struct HealthJournalBackup: Codable {
         guard reportMarkers.allSatisfy({ markerTargets[$0.recordType]?.contains($0.recordID) == true }) else {
             throw BackupError.invalidRelationships
         }
+
+        guard checkIns.allSatisfy({
+                  ($0.mood == nil || (1...5).contains($0.mood!))
+                      && ($0.anxiety == nil || (0...3).contains($0.anxiety!))
+                      && ($0.energy == nil || (1...5).contains($0.energy!))
+                      && ($0.irritability == nil || (0...3).contains($0.irritability!))
+                      && ($0.overwhelmed == nil || (0...3).contains($0.overwhelmed!))
+                      && ($0.motivation == nil || (1...5).contains($0.motivation!))
+                      && ($0.functionalImpact == nil || (0...4).contains($0.functionalImpact!))
+                      && ($0.mentalEffortTolerance == nil || (0...3).contains($0.mentalEffortTolerance!))
+              }),
+              observations.allSatisfy({ (1...3).contains($0.severity) }),
+              changes.allSatisfy({ (1...3).contains($0.severity) }),
+              symptomDefinitions.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              medications.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              dosePeriods.allSatisfy({
+                  !$0.doseText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      && ($0.endDate == nil || $0.endDate! >= $0.startDate)
+              }),
+              episodes.allSatisfy({ $0.endDate == nil || $0.endDate! >= $0.startDate }),
+              journalEvents.allSatisfy({ $0.impact == nil || (1...3).contains($0.impact!) }) else {
+            throw BackupError.invalidContents
+        }
+
+        for (index, episode) in episodes.enumerated() {
+            guard !episodes.dropFirst(index + 1).contains(where: {
+                $0.symptomDefinitionID == episode.symptomDefinitionID
+                    && DataIntegrityRules.rangesOverlap(start: episode.startDate, end: episode.endDate,
+                        otherStart: $0.startDate, otherEnd: $0.endDate)
+            }) else { throw BackupError.invalidContents }
+        }
+        for (index, period) in dosePeriods.enumerated() {
+            guard !dosePeriods.dropFirst(index + 1).contains(where: {
+                $0.medicationID == period.medicationID
+                    && DataIntegrityRules.rangesOverlap(start: period.startDate, end: period.endDate,
+                        otherStart: $0.startDate, otherEnd: $0.endDate)
+            }) else { throw BackupError.invalidContents }
+        }
     }
 
-    private func requireUnique(_ ids: [UUID]) throws {
+    private func requireUnique<Value: Hashable>(_ ids: [Value]) throws {
         guard Set(ids).count == ids.count else { throw BackupError.duplicateIdentifiers }
     }
 }

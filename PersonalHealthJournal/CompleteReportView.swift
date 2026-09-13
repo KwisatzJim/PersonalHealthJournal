@@ -23,11 +23,13 @@ struct CompleteReportView: View {
     @State private var includeDetailedAppendix = false
     @State private var healthSnapshot: HealthKitSnapshot?
     @State private var isLoadingHealth = false
+    @State private var aiNarrative: String?
 
     var body: some View {
         List {
             rangeSection
             optionsSection
+            ReportNarrativeSection(report: report, dateRange: reportDateRangeText, narrative: $aiNarrative)
             overviewSection
             mentalHealthSection
             physicalHealthSection
@@ -47,6 +49,7 @@ struct CompleteReportView: View {
             healthSnapshot = await healthKit.reportSnapshot(in: dateRange)
             isLoadingHealth = false
         }
+        .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
     }
 
     private var rangeSection: some View {
@@ -218,6 +221,7 @@ struct CompleteReportView: View {
             ReportPDFExportButton(document: .from(
                 report: report,
                 dateRange: reportDateRangeText,
+                aiNarrative: aiNarrative,
                 journalExcerpts: includeJournalExcerpts ? pdfJournalExcerpts : [],
                 includeLifeEvents: includeLifeEvents,
                 includeDetailedAppendix: includeDetailedAppendix

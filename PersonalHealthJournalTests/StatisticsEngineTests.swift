@@ -5,10 +5,132 @@ import XCTest
 @testable import PersonalHealthJournal
 
 final class StatisticsEngineTests: XCTestCase {
+    private struct TestBiometricAuthenticator: BiometricAuthenticating {
+        let available: Bool
+        let outcome: BiometricAuthenticationOutcome
+
+        func availability() -> BiometricAvailability {
+            BiometricAvailability(
+                isAvailable: available,
+                name: "Face ID",
+                message: available ? "Face ID is available." : "Face ID is unavailable."
+            )
+        }
+
+        func authenticate(reason: String) async -> BiometricAuthenticationOutcome {
+            outcome
+        }
+    }
+
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         return calendar
+    }
+
+    @MainActor
+    func testOptionalPrivacyLockDefaultsOpenAndHandlesSuccessAndCancellation() async {
+        let defaultOffController = AppLockController(
+            initiallyLocked: false,
+            authenticator: TestBiometricAuthenticator(available: true, outcome: .success)
+        )
+        XCTAssertTrue(defaultOffController.isUnlocked)
+        XCTAssertTrue(defaultOffController.availability().isAvailable)
+
+        let lockedController = AppLockController(
+            initiallyLocked: true,
+            authenticator: TestBiometricAuthenticator(available: true, outcome: .success)
+        )
+        XCTAssertFalse(lockedController.isUnlocked)
+        let unlocked = await lockedController.authenticate()
+        XCTAssertTrue(unlocked)
+        XCTAssertTrue(lockedController.isUnlocked)
+        lockedController.lock()
+        XCTAssertFalse(lockedController.isUnlocked)
+
+        let cancelledController = AppLockController(
+            initiallyLocked: true,
+            authenticator: TestBiometricAuthenticator(
+                available: true,
+                outcome: .failure("Authentication was cancelled.")
+            )
+        )
+        let cancelled = await cancelledController.authenticate()
+        XCTAssertFalse(cancelled)
+        XCTAssertFalse(cancelledController.isUnlocked)
+        XCTAssertEqual(cancelledController.message, "Authentication was cancelled.")
+    }
+
+    @MainActor
+    func testDailyCheckInDraftPreservesUnfinishedWorkUntilExplicitlyCleared() {
+        let draft = DailyCheckInDraft()
+        let symptomID = UUID()
+        draft.mood = 4
+        draft.notes = "Unfinished note"
+        draft.symptomSeverities[symptomID] = 2
+
+        XCTAssertEqual(draft.mood, 4)
+        XCTAssertEqual(draft.notes, "Unfinished note")
+        XCTAssertEqual(draft.symptomSeverities[symptomID], 2)
+
+        draft.clear()
+        XCTAssertNil(draft.mood)
+        XCTAssertTrue(draft.notes.isEmpty)
+        XCTAssertTrue(draft.symptomSeverities.isEmpty)
+    }
+
+    @MainActor
+    func testDeleteAllAppDataRemovesEveryPersonalRecordAndRestoresOnlyBuiltIns() throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(
+            for: DailyCheckIn.self, SymptomDefinition.self, DailySymptomObservation.self,
+            SymptomEpisode.self, SymptomChange.self, Medication.self, MedicationDosePeriod.self,
+            MedicationEvent.self, JournalEvent.self, PatientReportMarker.self,
+            configurations: configuration
+        )
+        let context = container.mainContext
+        try SymptomCatalogSeeder.seedIfNeeded(in: context)
+
+        let timestamp = date(year: 2026, month: 9, day: 12)
+        let checkIn = DailyCheckIn(entryDate: timestamp, notes: "Delete this note")
+        let symptom = SymptomDefinition(name: "Custom Test", category: "Other", isBuiltIn: false, sortOrder: 1)
+        let episode = SymptomEpisode(symptomDefinitionID: symptom.id, startDate: timestamp, notes: "Delete episode")
+        let medication = Medication(name: "Delete Medication")
+        context.insert(checkIn)
+        context.insert(symptom)
+        context.insert(episode)
+        context.insert(medication)
+        context.insert(DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: symptom.id, severity: 2))
+        context.insert(SymptomChange(episodeID: episode.id, timestamp: timestamp, severity: 3))
+        context.insert(MedicationDosePeriod(
+            medicationID: medication.id, doseText: "10 mg", frequencyText: "Daily", startDate: timestamp
+        ))
+        context.insert(MedicationEvent(
+            medicationID: medication.id, eventType: "doseChanged", timestamp: timestamp, notes: "Delete event"
+        ))
+        context.insert(JournalEvent(
+            timestamp: timestamp, category: "Life Event", notes: "Delete journal event", patientMarkedForReport: true
+        ))
+        context.insert(PatientReportMarker(recordType: "dailyCheckIn", recordID: checkIn.id))
+        try context.save()
+
+        let result = try LocalDataDeletionService.deleteAllAppData(from: context)
+
+        XCTAssertEqual(result.deletedPersonalRecordCount, 10)
+        XCTAssertGreaterThan(result.restoredBuiltInSymptomCount, 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyCheckIn>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailySymptomObservation>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SymptomEpisode>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SymptomChange>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Medication>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MedicationDosePeriod>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MedicationEvent>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<JournalEvent>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PatientReportMarker>()), 0)
+        let definitions = try context.fetch(FetchDescriptor<SymptomDefinition>())
+        XCTAssertTrue(definitions.allSatisfy(\.isBuiltIn))
+        XCTAssertFalse(definitions.contains { $0.name == "Custom Test" })
+        XCTAssertEqual(DeleteAllDataView.confirmationPhrase, "DELETE ALL APP DATA")
     }
 
     func testHistoricalAIRequestBuilderCreatesMinimalReviewableDraft() {
@@ -216,6 +338,42 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(request.privacyPreview.contains("SYSTEM INSTRUCTIONS"))
         XCTAssertFalse(request.privacyDisclosure.journalTextIncluded)
         XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
+    }
+
+    func testReportNarrativeIsOptionalGuardedAndGeneratedFromAggregates() async throws {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let report = ReportData(
+            type: .psychiatry, dateRange: range,
+            coverage: [ReportCoverage(id: "checkIns", label: "Daily Check-Ins", recordedDays: 2, expectedDays: 7)],
+            metrics: [ReportMetric(id: "mood", label: "Overall Mood", summary: StatisticsEngine.summary(of: [2, 4]))],
+            symptoms: [], notableEvents: [], patientMarkedObservations: [], healthKitSummaries: []
+        )
+        let request = ReportNarrativeBuilder.request(report: report, dateRange: "Sep 5 - Sep 11")
+
+        XCTAssertEqual(request.purpose, .reportNarrative)
+        XCTAssertEqual(request.systemInstructions, AIMedicalGuardrails.systemInstructions)
+        XCTAssertTrue(request.privacyPreview.contains("Overall Mood"))
+        XCTAssertFalse(request.privacyDisclosure.journalTextIncluded)
+        XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
+
+        let response = try await LocalReportNarrativeAIService().respond(
+            to: AIRequestApproval.approve(request)
+        )
+        XCTAssertTrue(response.analysisText?.contains("Overall Mood") == true)
+        XCTAssertTrue(response.analysisText?.contains("do not establish a diagnosis") == true)
+
+        let withoutNarrative = ReportPDFDocument.from(report: report, dateRange: "Sep 5 - Sep 11")
+        XCTAssertFalse(withoutNarrative.sections.contains { $0.title.contains("AI-generated") })
+
+        let withNarrative = ReportPDFDocument.from(
+            report: report,
+            dateRange: "Sep 5 - Sep 11",
+            aiNarrative: "Editable narrative"
+        )
+        XCTAssertEqual(withNarrative.sections.first?.title, "AI-generated summary of recorded data")
+        XCTAssertEqual(withNarrative.sections.first?.items.first?.detail, "Editable narrative")
     }
 
     func testNumericSummaryForOddAndEvenDatasets() {
@@ -612,6 +770,120 @@ final class StatisticsEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testMalformedBackupIsRejectedBeforeExistingDataChanges() throws {
+        let timestamp = date(year: 2026, month: 9, day: 12)
+        let invalid = HealthJournalBackup(
+            format: HealthJournalBackup.format,
+            metadata: BackupMetadata(createdAt: timestamp, schemaVersion: HealthJournalBackup.schemaVersion,
+                appVersion: "Test", recordCount: 1),
+            checkIns: [CheckInRecord(id: UUID(), entryDate: timestamp, createdAt: timestamp, modifiedAt: timestamp,
+                mood: 99, anxiety: nil, energy: nil, irritability: nil, overwhelmed: nil, motivation: nil,
+                functionalImpact: nil, mentalEffortTolerance: nil, notes: nil)],
+            symptomDefinitions: [], observations: [], episodes: [], changes: [], medications: [], dosePeriods: [],
+            medicationEvents: [], journalEvents: [], reportMarkers: []
+        )
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        context.insert(DailyCheckIn(entryDate: timestamp, notes: "Must remain"))
+        try context.save()
+
+        XCTAssertThrowsError(try BackupService.restore(invalid, into: context))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DailyCheckIn>()).first?.notes, "Must remain")
+    }
+
+    func testOverlappingEpisodeAndDoseRangesAreDetectedWithoutChangingRecords() throws {
+        let start = date(year: 2026, month: 9, day: 1)
+        let symptomID = UUID(), medicationID = UUID()
+        let episode = SymptomEpisode(symptomDefinitionID: symptomID, startDate: start,
+            endDate: start.addingTimeInterval(2 * 86_400))
+        let dose = MedicationDosePeriod(medicationID: medicationID, doseText: "5 mg", frequencyText: "Daily",
+            startDate: start, endDate: start.addingTimeInterval(2 * 86_400))
+
+        XCTAssertTrue(DataIntegrityRules.hasOverlappingSymptomEpisode(symptomID: symptomID,
+            start: start.addingTimeInterval(86_400), end: nil, episodes: [episode]))
+        XCTAssertTrue(DataIntegrityRules.hasOverlappingDosePeriod(medicationID: medicationID,
+            start: start.addingTimeInterval(86_400), end: nil, periods: [dose]))
+        XCTAssertFalse(DataIntegrityRules.hasOverlappingDosePeriod(medicationID: medicationID,
+            start: start.addingTimeInterval(2 * 86_400), end: nil, periods: [dose]))
+        XCTAssertEqual(dose.doseText, "5 mg")
+        XCTAssertEqual(episode.startDate, start)
+    }
+
+    @MainActor
+    func testArchivingReferencedCustomSymptomPreservesHistory() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let symptom = SymptomDefinition(name: "Custom", category: "Custom", isBuiltIn: false, sortOrder: 0)
+        let episode = SymptomEpisode(symptomDefinitionID: symptom.id, startDate: .now)
+        context.insert(symptom)
+        context.insert(episode)
+        try context.save()
+
+        symptom.isActive = false
+        try context.save()
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SymptomDefinition>()), 1)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<SymptomEpisode>()), 1)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<SymptomEpisode>()).first?.symptomDefinitionID, symptom.id)
+    }
+
+    func testMigrationPlanContainsEveryReleasedSchemaInOrder() {
+        XCTAssertEqual(HealthJournalMigrationPlan.schemas.count, 7)
+        XCTAssertEqual(HealthJournalMigrationPlan.stages.count, 6)
+        XCTAssertEqual(HealthJournalSchemaV1.versionIdentifier, Schema.Version(1, 0, 0))
+        XCTAssertEqual(HealthJournalSchemaV7.versionIdentifier, Schema.Version(7, 0, 0))
+    }
+
+    @MainActor
+    func testOriginalOnDiskSchemaMigratesWithoutLosingCheckIn() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PHJ-Migration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("journal.store")
+        let timestamp = date(year: 2026, month: 9, day: 12)
+        let recordID = UUID()
+
+        do {
+            let oldSchema = Schema(versionedSchema: HealthJournalSchemaV1.self)
+            let oldConfiguration = ModelConfiguration("MigrationTest", schema: oldSchema, url: storeURL)
+            let oldContainer = try ModelContainer(for: oldSchema, configurations: oldConfiguration)
+            let oldRecord = DailyCheckIn(entryDate: timestamp, notes: "Preserve through migration")
+            oldRecord.id = recordID
+            oldContainer.mainContext.insert(oldRecord)
+            try oldContainer.mainContext.save()
+        }
+
+        let currentSchema = Schema(versionedSchema: HealthJournalSchemaV7.self)
+        let currentConfiguration = ModelConfiguration("MigrationTest", schema: currentSchema, url: storeURL)
+        let migratedContainer = try ModelContainer(for: currentSchema,
+            migrationPlan: HealthJournalMigrationPlan.self, configurations: currentConfiguration)
+        let migrated = try migratedContainer.mainContext.fetch(FetchDescriptor<DailyCheckIn>())
+
+        XCTAssertEqual(migrated.count, 1)
+        XCTAssertEqual(migrated.first?.id, recordID)
+        XCTAssertEqual(migrated.first?.notes, "Preserve through migration")
+    }
+
+    @MainActor
+    func testBackupWriteFailureDoesNotReportSuccessOrLeaveAFile() throws {
+        let empty = HealthJournalBackup(
+            format: HealthJournalBackup.format,
+            metadata: BackupMetadata(createdAt: .now, schemaVersion: HealthJournalBackup.schemaVersion,
+                appVersion: "Test", recordCount: 0),
+            checkIns: [], symptomDefinitions: [], observations: [], episodes: [], changes: [], medications: [],
+            dosePeriods: [], medicationEvents: [], journalEvents: [], reportMarkers: []
+        )
+        let encrypted = try BackupService.encryptedData(for: empty, password: "development-password")
+        let missingParent = "PHJ-Missing-\(UUID().uuidString)/backup"
+
+        XCTAssertThrowsError(try BackupService.writeVerifiedBackup(encrypted,
+            password: "development-password", named: missingParent))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:
+            FileManager.default.temporaryDirectory.appendingPathComponent(missingParent).path))
+    }
+
+    @MainActor
     func testPortableExportIncludesDocumentedJSONAndEscapedCategoryCSVs() throws {
         let exportedAt = date(year: 2026, month: 9, day: 12)
         let checkIn = CheckInRecord(
@@ -745,6 +1017,16 @@ final class StatisticsEngineTests: XCTestCase {
             mentalEffortTolerance: 2,
             notes: note,
             isMarkedForReport: marked
+        )
+    }
+
+    @MainActor
+    private func integrityTestContainer() throws -> ModelContainer {
+        try ModelContainer(
+            for: DailyCheckIn.self, SymptomDefinition.self, DailySymptomObservation.self, SymptomEpisode.self,
+            SymptomChange.self, Medication.self, MedicationDosePeriod.self, MedicationEvent.self,
+            JournalEvent.self, PatientReportMarker.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
     }
 

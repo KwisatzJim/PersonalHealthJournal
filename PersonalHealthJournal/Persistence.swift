@@ -393,3 +393,40 @@ enum HealthJournalMigrationPlan: SchemaMigrationPlan {
 // Each released schema remains unchanged. Future schema versions will be added
 // to HealthJournalMigrationPlan with an explicit migration stage so existing
 // journals are upgraded rather than erased and recreated.
+
+enum DataIntegrityRules {
+    static func rangesOverlap(
+        start: Date,
+        end: Date?,
+        otherStart: Date,
+        otherEnd: Date?
+    ) -> Bool {
+        start < (otherEnd ?? .distantFuture) && otherStart < (end ?? .distantFuture)
+    }
+
+    static func hasOverlappingSymptomEpisode(
+        symptomID: UUID,
+        start: Date,
+        end: Date?,
+        excludingID: UUID? = nil,
+        episodes: [SymptomEpisode]
+    ) -> Bool {
+        episodes.contains {
+            $0.id != excludingID && $0.symptomDefinitionID == symptomID
+                && rangesOverlap(start: start, end: end, otherStart: $0.startDate, otherEnd: $0.endDate)
+        }
+    }
+
+    static func hasOverlappingDosePeriod(
+        medicationID: UUID,
+        start: Date,
+        end: Date?,
+        excludingID: UUID? = nil,
+        periods: [MedicationDosePeriod]
+    ) -> Bool {
+        periods.contains {
+            $0.id != excludingID && $0.medicationID == medicationID
+                && rangesOverlap(start: start, end: end, otherStart: $0.startDate, otherEnd: $0.endDate)
+        }
+    }
+}

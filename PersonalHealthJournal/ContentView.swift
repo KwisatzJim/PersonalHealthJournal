@@ -51,6 +51,15 @@ private struct SettingsView: View {
     @State private var isRequestingWriteAccess = false
     @State private var isRequestingMoodAccess = false
     @State private var permissionMessage: String?
+    @AppStorage("requireFaceIDToOpenApp") private var requireFaceID = false
+    @EnvironmentObject private var appLock: AppLockController
+    @State private var biometricAvailability = BiometricAvailability(
+        isAvailable: false,
+        name: "Face ID",
+        message: "Checking biometric availability…"
+    )
+    @State private var isChangingPrivacyLock = false
+    @State private var privacyMessage: String?
 
     var body: some View {
         List {
@@ -101,9 +110,31 @@ private struct SettingsView: View {
                     PortableExportView()
                 }
             }
+
+            Section("Data Removal") {
+                NavigationLink {
+                    DeleteAllDataView()
+                } label: {
+                    Text("Delete All App Data")
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section {
+                Toggle("Require Face ID to Open App", isOn: privacyLockBinding)
+                    .disabled(isChangingPrivacyLock || (!requireFaceID && !biometricAvailability.isAvailable))
+                Text(biometricAvailability.message)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("Privacy Lock")
+            } footer: {
+                Text("Off by default. When enabled, the app locks after it moves to the background. Cancelling or failing authentication leaves your data unchanged.")
+            }
         }
         .navigationTitle("Settings")
         .task {
+            biometricAvailability = appLock.availability()
             if saveCompatibleSymptoms {
                 await ensureSymptomWriteAccess()
             }
@@ -116,6 +147,11 @@ private struct SettingsView: View {
         } message: {
             Text(permissionMessage ?? "Apple Health write access was not enabled.")
         }
+        .alert("Privacy Lock", isPresented: privacyAlertIsPresented) {
+            Button("OK") { privacyMessage = nil }
+        } message: {
+            Text(privacyMessage ?? "The privacy lock setting was not changed.")
+        }
     }
 
     private var permissionAlertIsPresented: Binding<Bool> {
@@ -123,6 +159,39 @@ private struct SettingsView: View {
             get: { permissionMessage != nil },
             set: { if !$0 { permissionMessage = nil } }
         )
+    }
+
+    private var privacyAlertIsPresented: Binding<Bool> {
+        Binding(get: { privacyMessage != nil }, set: { if !$0 { privacyMessage = nil } })
+    }
+
+    private var privacyLockBinding: Binding<Bool> {
+        Binding(
+            get: { requireFaceID },
+            set: { requestedValue in
+                if requestedValue {
+                    enablePrivacyLock()
+                } else {
+                    requireFaceID = false
+                }
+            }
+        )
+    }
+
+    private func enablePrivacyLock() {
+        guard biometricAvailability.isAvailable else {
+            privacyMessage = biometricAvailability.message
+            return
+        }
+        isChangingPrivacyLock = true
+        Task {
+            let authenticated = await appLock.authenticate()
+            requireFaceID = authenticated
+            isChangingPrivacyLock = false
+            if !authenticated {
+                privacyMessage = appLock.message ?? "Authentication was not completed. The setting remains off."
+            }
+        }
     }
 
     private func requestWriteAccess() {
@@ -177,23 +246,25 @@ private struct HomeView: View {
                         DailyCheckInView(draft: dailyCheckInDraft)
                     } label: {
                         Text("Daily Check-In")
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityHint("Opens today’s check-in. Unfinished answers are preserved when you leave the screen.")
 
                     NavigationLink {
                         LogSymptomView()
                     } label: {
                         Text("Log a Symptom")
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
+                    .accessibilityHint("Choose a symptom and record its severity")
 
                     NavigationLink {
                         LogEventView()
                     } label: {
                         Text("Log Event")
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
 
@@ -201,7 +272,7 @@ private struct HomeView: View {
                         HistoricalEntryView(dailyCheckInDraft: dailyCheckInDraft)
                     } label: {
                         Label("Add Historical Entry", systemImage: "calendar.badge.plus")
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -383,6 +454,19 @@ private struct TimelineRow: View {
     let item: TodayTimelineItem
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            horizontalRow
+            verticalRow
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityHint("Opens this entry")
+        .contentShape(Rectangle())
+        .padding(.horizontal)
+        .padding(.vertical, 12)
+    }
+
+    private var horizontalRow: some View {
         HStack(spacing: 12) {
             Text(item.timestamp.formatted(date: .omitted, time: .shortened))
                 .font(.subheadline.monospacedDigit())
@@ -411,9 +495,23 @@ private struct TimelineRow: View {
                 .font(.caption.bold())
                 .foregroundStyle(.tertiary)
         }
-        .contentShape(Rectangle())
-        .padding(.horizontal)
-        .padding(.vertical, 12)
+    }
+
+    private var verticalRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.title)
+            Text([item.timestamp.formatted(date: .omitted, time: .shortened), item.detail, item.source]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var accessibilityText: String {
+        [item.title, item.detail, item.source, item.timestamp.formatted(date: .omitted, time: .shortened)]
+            .compactMap { $0 }
+            .joined(separator: ", ")
     }
 }
 

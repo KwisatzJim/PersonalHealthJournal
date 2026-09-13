@@ -56,6 +56,7 @@ struct HistoryView: View {
                             moveSelectedDate(by: -1)
                         }
                         .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
 
                         DatePicker(
                             "Date",
@@ -70,6 +71,7 @@ struct HistoryView: View {
                             moveSelectedDate(by: 1)
                         }
                         .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
                         .disabled(Calendar.autoupdatingCurrent.isDateInToday(selectedDate))
                     }
                     .buttonStyle(.borderless)
@@ -344,6 +346,15 @@ private struct HistoryRow: View {
         }
         .contentShape(Rectangle())
         .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var accessibilityText: String {
+        [item.title, item.detail, item.timestamp.formatted(date: .omitted, time: .shortened),
+         item.isMarkedForReport ? "Included in next report" : nil]
+            .compactMap { $0 }
+            .joined(separator: ", ")
     }
 }
 
@@ -584,6 +595,7 @@ private struct HistoryMedicationEditor: View {
 private struct HistoryDosePeriodEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Query private var allDosePeriods: [MedicationDosePeriod]
     let period: MedicationDosePeriod
     let medicationName: String
 
@@ -631,10 +643,21 @@ private struct HistoryDosePeriodEditor: View {
     private var trimmedDose: String { doseText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func save() {
+        let proposedEnd = hasEndDate ? endDate : nil
+        guard !DataIntegrityRules.hasOverlappingDosePeriod(
+            medicationID: period.medicationID,
+            start: startDate,
+            end: proposedEnd,
+            excludingID: period.id,
+            periods: allDosePeriods
+        ) else {
+            errorMessage = "These dates overlap another dose period for this medication. Adjust the dates before saving."
+            return
+        }
         period.doseText = trimmedDose
         period.frequencyText = frequencyText.trimmingCharacters(in: .whitespacesAndNewlines)
         period.startDate = startDate
-        period.endDate = hasEndDate ? endDate : nil
+        period.endDate = proposedEnd
         period.modifiedAt = .now
         saveAndDismiss(modelContext, dismiss: dismiss, errorMessage: $errorMessage)
     }

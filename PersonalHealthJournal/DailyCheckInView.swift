@@ -53,6 +53,7 @@ struct DailyCheckInView: View {
     @State private var presentedAlert: PresentedAlert?
     @State private var showingOtherSymptoms = false
     @State private var isSavingToAppleHealth = false
+    @State private var isSaving = false
     @FocusState private var notesAreFocused: Bool
 
     init(draft: DailyCheckInDraft, initialDate: Date? = nil) {
@@ -118,7 +119,7 @@ struct DailyCheckInView: View {
                 Text("Every field is optional. Unanswered fields remain unrecorded.")
             }
 
-            Section("Daily Functioning") {
+            Section {
                 OptionalRatingPicker(
                     title: "Impact on Normal Activities",
                     selection: $draft.functionalImpact,
@@ -130,6 +131,10 @@ struct DailyCheckInView: View {
                     selection: $draft.mentalEffortTolerance,
                     options: RatingOptions.mentalEffortTolerance
                 )
+            } header: {
+                Text("Daily Functioning")
+            } footer: {
+                Text("Mental-effort tolerance means how long you could sustain concentration or other demanding thinking today.")
             }
 
             Section {
@@ -185,7 +190,7 @@ struct DailyCheckInView: View {
                 Button("Save") {
                     save()
                 }
-                .disabled(isSavingToAppleHealth)
+                .disabled(isSaving || isSavingToAppleHealth)
             }
 
             ToolbarItemGroup(placement: .keyboard) {
@@ -253,6 +258,8 @@ struct DailyCheckInView: View {
     }
 
     private func save() {
+        guard !isSaving else { return }
+        isSaving = true
         let existingRecord = record(for: draft.selectedDate)
         let checkIn = existingRecord ?? DailyCheckIn(
             entryDate: Calendar.autoupdatingCurrent.startOfDay(for: draft.selectedDate)
@@ -298,6 +305,7 @@ struct DailyCheckInView: View {
             }
         } catch {
             modelContext.rollback()
+            isSaving = false
             presentedAlert = PresentedAlert(
                 title: "Unable to Save",
                 message: "The check-in could not be saved. Please try again.",
@@ -461,6 +469,13 @@ private struct OptionalRatingPicker: View {
             }
         }
         .pickerStyle(.menu)
+        .accessibilityValue(selectedLabel)
+        .accessibilityHint("Optional. Double-tap to choose a value.")
+    }
+
+    private var selectedLabel: String {
+        guard let selection else { return "Not Answered" }
+        return options.first { $0.value == selection }?.label ?? "Selected"
     }
 }
 

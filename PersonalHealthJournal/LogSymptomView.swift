@@ -299,12 +299,7 @@ private struct EpisodeUpdateView: View {
             Form {
                 if case .changeSeverity = mode {
                     Section("New Severity") {
-                        Picker("Severity", selection: $severity) {
-                            Text("Select Severity").tag(Int?.none)
-                            Text("Mild").tag(Int?.some(1))
-                            Text("Moderate").tag(Int?.some(2))
-                            Text("Severe").tag(Int?.some(3))
-                        }
+                        SeverityChoiceGrid(selection: $severity)
                     }
                 }
 
@@ -451,6 +446,7 @@ struct NewSymptomEpisodeView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Query private var allEpisodes: [SymptomEpisode]
 
     let symptom: SymptomDefinition
 
@@ -463,6 +459,7 @@ struct NewSymptomEpisodeView: View {
     @State private var notes = ""
     @State private var patientMarkedForReport = false
     @State private var presentedAlert: EpisodeAlert?
+    @State private var isSaving = false
     @FocusState private var notesAreFocused: Bool
 
     init(symptom: SymptomDefinition, initialDate: Date? = nil) {
@@ -479,18 +476,9 @@ struct NewSymptomEpisodeView: View {
             }
 
             Section {
-                Picker("Severity", selection: $severity) {
-                    Text("Select Severity")
-                        .tag(Int?.none)
-                    Text("Mild")
-                        .tag(Int?.some(1))
-                    Text("Moderate")
-                        .tag(Int?.some(2))
-                    Text("Severe")
-                        .tag(Int?.some(3))
-                }
+                SeverityChoiceGrid(selection: $severity)
             } footer: {
-                Text("No severity is selected automatically.")
+                Text("Choose one severity. No value is selected automatically.")
             }
 
             Section("Time") {
@@ -535,7 +523,7 @@ struct NewSymptomEpisodeView: View {
                 Button("Save") {
                     save()
                 }
-                .disabled(severity == nil)
+                .disabled(severity == nil || isSaving)
             }
 
             ToolbarItemGroup(placement: .keyboard) {
@@ -564,12 +552,27 @@ struct NewSymptomEpisodeView: View {
     }
 
     private func save() {
-        guard let severity else { return }
+        guard let severity, !isSaving else { return }
+        let proposedEnd = status == .ended ? endDate : nil
+        guard !DataIntegrityRules.hasOverlappingSymptomEpisode(
+            symptomID: symptom.id,
+            start: startDate,
+            end: proposedEnd,
+            episodes: allEpisodes
+        ) else {
+            presentedAlert = EpisodeAlert(
+                title: "Overlapping Episode",
+                message: "This symptom already has an episode during that time. Edit the existing episode instead.",
+                dismissesForm: false
+            )
+            return
+        }
+        isSaving = true
 
         let episode = SymptomEpisode(
             symptomDefinitionID: symptom.id,
             startDate: startDate,
-            endDate: status == .ended ? endDate : nil,
+            endDate: proposedEnd,
             notes: notes.isEmpty ? nil : notes
         )
         let initialChange = SymptomChange(
@@ -603,6 +606,7 @@ struct NewSymptomEpisodeView: View {
             }
         } catch {
             modelContext.rollback()
+            isSaving = false
             presentedAlert = EpisodeAlert(
                 title: "Unable to Save",
                 message: "The symptom episode could not be saved. Please try again.",
@@ -645,6 +649,44 @@ struct NewSymptomEpisodeView: View {
                 dismissesForm: true
             )
         }
+    }
+}
+
+private struct SeverityChoiceGrid: View {
+    @Binding var selection: Int?
+
+    private let choices = [("Mild", 1), ("Moderate", 2), ("Severe", 3)]
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92))], spacing: 8) {
+            ForEach(choices, id: \.1) { label, value in
+                Button {
+                    selection = value
+                } label: {
+                    Text(label)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(SeverityChoiceButtonStyle(isSelected: selection == value))
+                .accessibilityAddTraits(selection == value ? .isSelected : [])
+                .accessibilityHint("Sets severity to \(label)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Severity")
+    }
+}
+
+private struct SeverityChoiceButtonStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(isSelected ? Color.white : Color.accentColor)
+            .background(
+                isSelected ? Color.accentColor : Color.accentColor.opacity(0.12),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .opacity(configuration.isPressed ? 0.65 : 1)
     }
 }
 

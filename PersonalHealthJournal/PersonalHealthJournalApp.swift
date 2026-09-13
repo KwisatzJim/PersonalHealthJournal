@@ -4,8 +4,12 @@ import SwiftData
 @main
 struct PersonalHealthJournalApp: App {
     private let modelContainer: ModelContainer
+    @StateObject private var appLock: AppLockController
 
     init() {
+        _appLock = StateObject(wrappedValue: AppLockController(
+            initiallyLocked: UserDefaults.standard.bool(forKey: "requireFaceIDToOpenApp")
+        ))
         do {
             let container = try ModelContainer(
                 for: HealthJournalSchemaV1.DailyCheckIn.self,
@@ -29,7 +33,10 @@ struct PersonalHealthJournalApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            AppPrivacyGate(controller: appLock) {
+                ContentView()
+                    .environmentObject(appLock)
+            }
         }
         .modelContainer(modelContainer)
     }

@@ -203,6 +203,7 @@ struct SymptomCatalogView: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("Rename \(symptom.name)")
             }
 
@@ -210,9 +211,10 @@ struct SymptomCatalogView: View {
                 toggleFavorite(symptom)
             } label: {
                 Image(systemName: symptom.isFavorite ? "star.fill" : "star")
-                    .foregroundStyle(symptom.isFavorite ? .yellow : .secondary)
+                    .foregroundStyle(symptom.isFavorite ? Color.accentColor : Color.secondary)
             }
             .buttonStyle(.borderless)
+            .frame(minWidth: 44, minHeight: 44)
             .accessibilityLabel(
                 symptom.isFavorite
                     ? "Remove \(symptom.name) from Favorites"

@@ -220,6 +220,7 @@ private struct LocalComparisonView: View {
                     }
                     .frame(height: 220)
                     .accessibilityLabel(comparisonTitle)
+                    .accessibilityValue(chartAccessibilityValue)
 
                     ForEach(groupedResults) { result in
                         LabeledContent {
@@ -246,6 +247,12 @@ private struct LocalComparisonView: View {
         }
         .navigationTitle("Compare")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var chartAccessibilityValue: String {
+        groupedResults.map {
+            "\(factor.label(for: $0.group)): \(averageText($0.summary.mean)), \(sampleText($0.summary.count))"
+        }.joined(separator: "; ")
     }
 
     private var dateRange: StatisticsDateRange {
@@ -383,6 +390,9 @@ private struct SymptomTrendView: View {
                     }
                     .frame(height: 220)
                     .accessibilityLabel("Severity over time")
+                    .accessibilityValue(chartPoints.map {
+                        "\($0.date.formatted(date: .abbreviated, time: .omitted)): \(accessibleSeverityLabel($0.severity))"
+                    }.joined(separator: "; "))
                 }
             }
         }
@@ -459,6 +469,15 @@ private struct SymptomTrendView: View {
 
     private func dayText(_ count: Int) -> String {
         count == 1 ? "1 day" : "\(count) days"
+    }
+
+    private func accessibleSeverityLabel(_ severity: Int) -> String {
+        switch severity {
+        case 1: "Mild"
+        case 2: "Moderate"
+        case 3: "Severe"
+        default: "Not rated"
+        }
     }
 }
 

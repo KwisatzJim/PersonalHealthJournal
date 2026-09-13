@@ -20,11 +20,19 @@ struct ReportPDFDocument {
     static func from(
         report: ReportData,
         dateRange: String,
+        aiNarrative: String? = nil,
         journalExcerpts: [ReportPDFItem] = [],
         includeLifeEvents: Bool = false,
         includeDetailedAppendix: Bool = false
     ) -> ReportPDFDocument {
         var sections: [ReportPDFSection] = []
+
+        if let aiNarrative, !aiNarrative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            sections.append(ReportPDFSection(
+                title: "AI-generated summary of recorded data",
+                items: [ReportPDFItem(title: "Optional narrative", detail: aiNarrative)]
+            ))
+        }
 
         sections.append(ReportPDFSection(title: "Overview", items: report.coverage.map {
             ReportPDFItem(title: $0.label, detail: "\($0.recordedDays) / \($0.expectedDays) days")

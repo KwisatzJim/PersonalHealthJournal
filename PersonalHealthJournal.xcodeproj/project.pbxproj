@@ -38,6 +38,9 @@
 		F0000000000000000000000E /* AIAnalysisView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001E /* AIAnalysisView.swift */; };
 		F0000000000000000000000F /* AIMedicalGuardrails.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001F /* AIMedicalGuardrails.swift */; };
 		F00000000000000000000010 /* AskAboutMyDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000020 /* AskAboutMyDataView.swift */; };
+		A39000000000000000000001 /* ReportNarrativeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A39000000000000000000002 /* ReportNarrativeView.swift */; };
+		A41000000000000000000001 /* AppPrivacyLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41000000000000000000002 /* AppPrivacyLock.swift */; };
+		A42000000000000000000001 /* DeleteAllDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A42000000000000000000002 /* DeleteAllDataView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -85,6 +88,9 @@
 		F0000000000000000000001E /* AIAnalysisView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAnalysisView.swift; sourceTree = "<group>"; };
 		F0000000000000000000001F /* AIMedicalGuardrails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMedicalGuardrails.swift; sourceTree = "<group>"; };
 		F00000000000000000000020 /* AskAboutMyDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskAboutMyDataView.swift; sourceTree = "<group>"; };
+		A39000000000000000000002 /* ReportNarrativeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportNarrativeView.swift; sourceTree = "<group>"; };
+		A41000000000000000000002 /* AppPrivacyLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPrivacyLock.swift; sourceTree = "<group>"; };
+		A42000000000000000000002 /* DeleteAllDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteAllDataView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -147,6 +153,9 @@
 				F0000000000000000000001E /* AIAnalysisView.swift */,
 				F0000000000000000000001F /* AIMedicalGuardrails.swift */,
 				F00000000000000000000020 /* AskAboutMyDataView.swift */,
+				A39000000000000000000002 /* ReportNarrativeView.swift */,
+				A41000000000000000000002 /* AppPrivacyLock.swift */,
+				A42000000000000000000002 /* DeleteAllDataView.swift */,
 				F00000000000000000000014 /* Assets.xcassets */,
 			);
 			path = PersonalHealthJournal;
@@ -289,6 +298,9 @@
 				F0000000000000000000000E /* AIAnalysisView.swift in Sources */,
 				F0000000000000000000000F /* AIMedicalGuardrails.swift in Sources */,
 				F00000000000000000000010 /* AskAboutMyDataView.swift in Sources */,
+				A39000000000000000000001 /* ReportNarrativeView.swift in Sources */,
+				A41000000000000000000001 /* AppPrivacyLock.swift in Sources */,
+				A42000000000000000000001 /* DeleteAllDataView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -409,6 +421,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -439,6 +452,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

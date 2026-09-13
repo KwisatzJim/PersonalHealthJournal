@@ -4,6 +4,7 @@ enum AIRequestPurpose: String, Codable, Equatable {
     case historicalNoteImport
     case aggregateAnalysis
     case askAboutData
+    case reportNarrative
 }
 
 struct HistoricalNoteAIPayload: Codable, Equatable {
@@ -64,7 +65,7 @@ struct AIRequestDraft: Equatable {
     }
 
     var systemInstructions: String? {
-        purpose == .aggregateAnalysis || purpose == .askAboutData
+        purpose == .aggregateAnalysis || purpose == .askAboutData || purpose == .reportNarrative
             ? AIMedicalGuardrails.systemInstructions
             : nil
     }
@@ -171,6 +172,10 @@ enum AIRequestBuilder {
 
     static func askAboutData(payload: AIAnalysisPayload) -> AIRequestDraft {
         AIRequestDraft(id: UUID(), purpose: .askAboutData, content: .analysis(payload))
+    }
+
+    static func reportNarrative(payload: AIAnalysisPayload) -> AIRequestDraft {
+        AIRequestDraft(id: UUID(), purpose: .reportNarrative, content: .analysis(payload))
     }
 }
 

@@ -21,10 +21,12 @@ struct PCPReportView: View {
     @State private var customEnd = Date.now
     @State private var healthSnapshot: HealthKitSnapshot?
     @State private var isLoadingHealth = false
+    @State private var aiNarrative: String?
 
     var body: some View {
         List {
             dateRangeSection
+            ReportNarrativeSection(report: report, dateRange: reportDateRangeText, narrative: $aiNarrative)
             atAGlanceSection
             symptomSection
             functioningSection
@@ -40,6 +42,7 @@ struct PCPReportView: View {
             healthSnapshot = await healthKit.reportSnapshot(in: dateRange)
             isLoadingHealth = false
         }
+        .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
     }
 
     private var dateRangeSection: some View {
@@ -189,7 +192,9 @@ struct PCPReportView: View {
 
     private var exportSection: some View {
         Section {
-            ReportPDFExportButton(document: .from(report: report, dateRange: reportDateRangeText))
+            ReportPDFExportButton(document: .from(
+                report: report, dateRange: reportDateRangeText, aiNarrative: aiNarrative
+            ))
         } footer: {
             Text("The PDF is generated locally, then opened in Apple's Share Sheet.")
         }
