@@ -1,4 +1,5 @@
 import Foundation
+import Network
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -31,16 +32,55 @@ struct AIProviderAvailability: Equatable {
     let privateCloudCompute: Bool
     let chatGPT: Bool
     let network: Bool
+    let onDeviceAppleExplanation: String?
+
+    init(
+        onDeviceApple: Bool,
+        privateCloudCompute: Bool,
+        chatGPT: Bool,
+        network: Bool,
+        onDeviceAppleExplanation: String? = nil
+    ) {
+        self.onDeviceApple = onDeviceApple
+        self.privateCloudCompute = privateCloudCompute
+        self.chatGPT = chatGPT
+        self.network = network
+        self.onDeviceAppleExplanation = onDeviceAppleExplanation
+    }
 
     static var current: AIProviderAvailability {
-        AIProviderAvailability(
-            onDeviceApple: AppleFoundationModelAIService.isAvailable,
+        let appleStatus = AppleFoundationModelAIService.currentStatus
+        return AIProviderAvailability(
+            onDeviceApple: appleStatus.isAvailable,
             // Xcode 26.6 / iOS 26.5 has no public PrivateCloudComputeLanguageModel API.
             privateCloudCompute: false,
             // This checkout has no ChatGPT client or credential store yet.
             chatGPT: false,
-            network: true
+            network: AINetworkMonitor.shared.isConnected,
+            onDeviceAppleExplanation: appleStatus.explanation
         )
+    }
+}
+
+/// Keeps provider routing aware of connectivity without inspecting or logging requests.
+final class AINetworkMonitor: @unchecked Sendable {
+    static let shared = AINetworkMonitor()
+
+    private let monitor = NWPathMonitor()
+    private let queue = DispatchQueue(label: "PersonalHealthJournal.AINetworkMonitor")
+    private let lock = NSLock()
+    private var connected = false
+
+    var isConnected: Bool {
+        lock.withLock { connected }
+    }
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            self.lock.withLock { self.connected = path.status == .satisfied }
+        }
+        monitor.start(queue: queue)
     }
 }
 
@@ -71,7 +111,17 @@ enum AIModelRouter {
             return AIRoutingDecision(tier: .journalOnly, reason: "Historical import keeps its reviewed local extraction behavior.")
         }
 
-        let aggregateCount = request.draft.analysis?.aggregates.count ?? 0
+        if request.draft.purpose == .askAboutData,
+           let question = request.draft.analysis?.question,
+           isExactDateQuestion(question) {
+            return AIRoutingDecision(
+                tier: .journalOnly,
+                reason: "Exact-date questions are answered directly from locally retrieved records."
+            )
+        }
+
+        let aggregateCount = (request.draft.analysis?.aggregates.count ?? 0)
+            + (request.draft.analysis?.relevantJournalExcerpts.count ?? 0)
         if aggregateCount <= practicalOnDeviceAggregateLimit, availability.onDeviceApple {
             return AIRoutingDecision(tier: .onDeviceApple, reason: "The request fits the practical on-device context limit.")
         }
@@ -80,7 +130,16 @@ enum AIModelRouter {
         }
 
         // Automatic routing deliberately stays local rather than crossing into ChatGPT.
-        return AIRoutingDecision(tier: .journalOnly, reason: "No eligible Apple model is available; use local journal analysis.")
+        let appleExplanation = availability.onDeviceAppleExplanation ?? "No eligible Apple model is available."
+        return AIRoutingDecision(tier: .journalOnly, reason: "\(appleExplanation) Local journal analysis was used instead.")
+    }
+
+    static func isExactDateQuestion(_ question: String) -> Bool {
+        let normalized = question.lowercased()
+        return normalized.contains("when did")
+            || normalized.contains("which day")
+            || normalized.contains("what day")
+            || normalized.contains("what date")
     }
 }
 
@@ -107,17 +166,32 @@ struct AIAggregateValue: Codable, Equatable, Identifiable {
     var id: String { "\(section)-\(label)-\(source)" }
 }
 
+struct AIJournalExcerpt: Codable, Equatable, Identifiable {
+    let id: UUID
+    let date: Date
+    let category: String
+    let text: String
+}
+
 struct AIAnalysisPayload: Codable, Equatable {
     let period: String
     let focus: String
     let question: String?
     let aggregates: [AIAggregateValue]
+    let relevantJournalExcerpts: [AIJournalExcerpt]
 
-    init(period: String, focus: String, question: String? = nil, aggregates: [AIAggregateValue]) {
+    init(
+        period: String,
+        focus: String,
+        question: String? = nil,
+        aggregates: [AIAggregateValue],
+        relevantJournalExcerpts: [AIJournalExcerpt] = []
+    ) {
         self.period = period
         self.focus = focus
         self.question = question
         self.aggregates = aggregates
+        self.relevantJournalExcerpts = relevantJournalExcerpts
     }
 }
 
@@ -157,17 +231,22 @@ struct AIRequestDraft: Equatable {
     var privacyDisclosure: AIPrivacyDisclosure {
         switch content {
         case .historicalNote:
-            AIPrivacyDisclosure(
+            return AIPrivacyDisclosure(
                 included: ["Historical note date", "Original journal text", "Allowed symptom names"],
                 excluded: ["Other journal records", "Medication records", "Reports"],
                 journalTextIncluded: true,
                 rawAppleHealthIncluded: false
             )
         case let .analysis(payload):
-            AIPrivacyDisclosure(
-                included: Array(Set(payload.aggregates.map(\.section))).sorted(),
-                excluded: ["Journal text", "Individual health records", "Raw Apple Health measurements"],
-                journalTextIncluded: false,
+            let includesJournalText = !payload.relevantJournalExcerpts.isEmpty
+            return AIPrivacyDisclosure(
+                included: Array(Set(
+                    payload.aggregates.map(\.section)
+                        + (includesJournalText ? ["Relevant journal excerpts"] : [])
+                )).sorted(),
+                excluded: (includesJournalText ? [] : ["Journal text"])
+                    + ["Unselected journal records", "Individual health records", "Raw Apple Health measurements"],
+                journalTextIncluded: includesJournalText,
                 rawAppleHealthIncluded: false
             )
         }
@@ -208,9 +287,18 @@ struct AIRequestDraft: Equatable {
             ] + payload.aggregates.map { aggregate in
                 let sample = aggregate.sampleSize.map { " · n=\($0)" } ?? ""
                 return "[\(aggregate.source)] \(aggregate.section) — \(aggregate.label): \(aggregate.value)\(sample)"
-            } + [
+            } + (payload.relevantJournalExcerpts.isEmpty ? [] : [
+                "", "RELEVANT JOURNAL EXCERPTS (selected locally)"
+            ]) + payload.relevantJournalExcerpts.map { excerpt in
+                "[\(excerpt.date.formatted(date: .abbreviated, time: .omitted))] \(excerpt.category): \(excerpt.text)"
+            } + (payload.question == nil ? [] : [
+                "", "ANSWER REQUIREMENT",
+                "If the question asks when or which days something occurred, list every supported date from the supplied excerpts. Do not replace dates with only a count."
+            ]) + [
                 "", "NOT INCLUDED",
-                "Journal text, individual health records, or raw Apple Health measurements"
+                payload.relevantJournalExcerpts.isEmpty
+                    ? "Journal text, individual health records, or raw Apple Health measurements"
+                    : "Unselected journal records, individual health records, or raw Apple Health measurements"
             ]).joined(separator: "\n")
         }
     }
@@ -283,6 +371,7 @@ struct AIServiceResponse: Equatable {
     let analysisText: String?
     var tier: AITier = .journalOnly
     var presentation: AIAnalysisPresentation? = nil
+    var providerNote: String? = nil
 }
 
 struct AIAnalysisPresentation: Equatable {
@@ -332,13 +421,17 @@ struct RoutedAIService: AIService {
 
         switch decision.tier {
         case .journalOnly:
-            return try await localService(for: request).respond(to: request)
+            var response = try await localService(for: request).respond(to: request)
+            response.providerNote = decision.reason
+            return response
         case .onDeviceApple:
             do {
                 return try await AppleFoundationModelAIService().respond(to: request)
             } catch {
                 // Foundation Models failure must not break the journal or trigger a cloud transfer.
-                return try await localService(for: request).respond(to: request)
+                var response = try await localService(for: request).respond(to: request)
+                response.providerNote = "Apple Intelligence could not complete this request. Local journal analysis was used instead; no cloud provider was contacted."
+                return response
             }
         case .privateCloudCompute, .chatGPT:
             // These adapters are intentionally not fabricated when their APIs/clients are absent.
@@ -359,13 +452,29 @@ struct RoutedAIService: AIService {
 }
 
 struct AppleFoundationModelAIService: AIService {
-    static var isAvailable: Bool {
+    struct Status: Equatable {
+        let isAvailable: Bool
+        let explanation: String?
+    }
+
+    static var currentStatus: Status {
 #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            return SystemLanguageModel.default.isAvailable
+            switch SystemLanguageModel.default.availability {
+            case .available:
+                return Status(isAvailable: true, explanation: nil)
+            case .unavailable(.deviceNotEligible):
+                return Status(isAvailable: false, explanation: "Apple Intelligence is not supported on this device.")
+            case .unavailable(.appleIntelligenceNotEnabled):
+                return Status(isAvailable: false, explanation: "Apple Intelligence is turned off in Settings.")
+            case .unavailable(.modelNotReady):
+                return Status(isAvailable: false, explanation: "The Apple Intelligence model is not ready yet.")
+            case .unavailable:
+                return Status(isAvailable: false, explanation: "Apple Intelligence is currently unavailable.")
+            }
         }
 #endif
-        return false
+        return Status(isAvailable: false, explanation: "On-device Apple Intelligence requires iOS 26 or later.")
     }
 
     func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
@@ -392,7 +501,7 @@ struct AppleFoundationModelAIService: AIService {
                 tier: .onDeviceApple,
                 presentation: AIAnalysisPresentation(
                     summary: response.content,
-                    keyFindings: [],
+                    keyFindings: Self.journalEvidence(for: request),
                     dataUsed: Self.dataUsed(for: request),
                     limitations: Self.limitations
                 )
@@ -405,6 +514,12 @@ struct AppleFoundationModelAIService: AIService {
     private static func dataUsed(for request: ApprovedAIRequest) -> [String] {
         guard let payload = request.draft.analysis else { return [] }
         return Array(Set(payload.aggregates.map { "\($0.section) — \($0.source)" })).sorted()
+    }
+
+    private static func journalEvidence(for request: ApprovedAIRequest) -> [String] {
+        request.draft.analysis?.relevantJournalExcerpts.map {
+            "\($0.date.formatted(date: .abbreviated, time: .omitted)) — \($0.category): \($0.text)"
+        } ?? []
     }
 
     private static let limitations = [

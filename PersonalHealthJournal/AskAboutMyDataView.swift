@@ -1,5 +1,85 @@
+import NaturalLanguage
 import SwiftData
 import SwiftUI
+
+struct SemanticJournalRecord: Equatable {
+    let id: UUID
+    let date: Date
+    let category: String
+    let text: String
+}
+
+enum LocalSemanticJournalRetriever {
+    typealias Distance = (_ question: String, _ recordText: String) -> Double?
+
+    static func retrieve(
+        question: String,
+        records: [SemanticJournalRecord],
+        limit: Int = 6,
+        maximumDistance: Double = 0.75,
+        distance: Distance? = nil
+    ) -> [AIJournalExcerpt] {
+        let trimmedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedQuestion.isEmpty, limit > 0 else { return [] }
+
+        let calculateDistance = distance ?? appleSentenceDistance
+        return records.compactMap { record -> (SemanticJournalRecord, Double)? in
+            let trimmedText = record.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedText.isEmpty,
+                  isEligible(recordText: trimmedText, for: trimmedQuestion) else { return nil }
+            let lexicalScore = lexicalDistance(between: trimmedQuestion, and: trimmedText)
+            // Use the stronger of semantic similarity and meaningful word overlap.
+            // A valid embedding score must not suppress an obvious phrase match.
+            let score = record.category == "Word-Finding Difficulty"
+                && isWordFindingQuestion(trimmedQuestion)
+                ? 0
+                : min(calculateDistance(trimmedQuestion, trimmedText) ?? 2, lexicalScore)
+            guard score <= maximumDistance else { return nil }
+            return (record, score)
+        }
+        .sorted {
+            if $0.1 == $1.1 { return $0.0.date > $1.0.date }
+            return $0.1 < $1.1
+        }
+        .prefix(limit)
+        .map {
+            AIJournalExcerpt(id: $0.0.id, date: $0.0.date, category: $0.0.category, text: $0.0.text)
+        }
+    }
+
+    private static func appleSentenceDistance(_ question: String, _ text: String) -> Double? {
+        guard let embedding = NLEmbedding.sentenceEmbedding(for: .english) else { return nil }
+        return embedding.distance(between: question, and: text)
+    }
+
+    private static func lexicalDistance(between question: String, and text: String) -> Double {
+        let ignored = Set(["about", "after", "again", "days", "did", "have", "when", "where", "which", "with", "from", "that", "this", "what", "were"])
+        let questionWords = Set(words(in: question)).subtracting(ignored)
+        let textWords = Set(words(in: text)).subtracting(ignored)
+        guard !questionWords.isEmpty else { return 2 }
+        let overlap = questionWords.intersection(textWords).count
+        return overlap == 0 ? 2 : 1 - (Double(overlap) / Double(questionWords.count))
+    }
+
+    private static func words(in text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    private static func isEligible(recordText: String, for question: String) -> Bool {
+        guard isWordFindingQuestion(question) else { return true }
+        let text = recordText.lowercased()
+        let mentionsWords = text.contains("word") || text.contains("name")
+        let mentionsDifficulty = ["difficult", "trouble", "couldn't", "could not", "unable", "struggl", "finding", "thinking", "recall"]
+            .contains { text.contains($0) }
+        return mentionsWords && mentionsDifficulty
+    }
+
+    static func isWordFindingQuestion(_ question: String) -> Bool {
+        let text = question.lowercased()
+        return (text.contains("word") || text.contains("name"))
+            && (text.contains("remember") || text.contains("recall") || text.contains("find") || text.contains("think"))
+    }
+}
 
 enum AIQuestionDataset: String, CaseIterable, Hashable, Identifiable {
     case mood
@@ -72,7 +152,8 @@ enum AIQuestionSummaryBuilder {
         current: ReportData,
         previous: ReportData,
         datasets: Set<AIQuestionDataset>,
-        periodLabel: String
+        periodLabel: String,
+        relevantJournalExcerpts: [AIJournalExcerpt] = []
     ) -> AIAnalysisPayload {
         let ordered = AIQuestionDataset.allCases.filter(datasets.contains)
         let currentValues = selectedValues(from: current, datasets: ordered)
@@ -94,7 +175,8 @@ enum AIQuestionSummaryBuilder {
             period: periodLabel,
             focus: ordered.map(\.label).joined(separator: ", "),
             question: question,
-            aggregates: aggregates
+            aggregates: aggregates,
+            relevantJournalExcerpts: relevantJournalExcerpts
         )
     }
 
@@ -151,6 +233,7 @@ struct AskAboutMyDataView: View {
     @State private var resultText = ""
     @State private var resultTier = AITier.journalOnly
     @State private var resultPresentation: AIAnalysisPresentation?
+    @State private var resultProviderNote: String?
     @State private var step = Step.question
     @State private var isContinuing = false
     @State private var errorMessage: String?
@@ -235,6 +318,11 @@ struct AskAboutMyDataView: View {
         Section {
             Label(resultTier.label, systemImage: resultTier == .onDeviceApple ? "apple.intelligence" : "iphone")
                 .foregroundStyle(.secondary)
+            if let providerNote = resultProviderNote {
+                Text(providerNote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         } footer: {
             Text("This answer is based only on the reviewed aggregates and remains subject to the medical guardrails.")
         }
@@ -270,12 +358,72 @@ struct AskAboutMyDataView: View {
     private func preparePreview() {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         selectedDatasets = AIQuestionRouter.datasets(for: trimmed)
+        let relevantJournalExcerpts = LocalSemanticJournalRetriever.retrieve(
+            question: trimmed,
+            records: semanticJournalRecords + symptomDateRecords(for: trimmed)
+        )
         let payload = AIQuestionSummaryBuilder.payload(
             question: trimmed, current: currentReport, previous: previousReport,
-            datasets: selectedDatasets, periodLabel: periodLabel
+            datasets: selectedDatasets, periodLabel: periodLabel,
+            relevantJournalExcerpts: relevantJournalExcerpts
         )
         requestDraft = AIRequestBuilder.askAboutData(payload: payload)
         step = .privacyPreview
+    }
+
+    private var semanticJournalRecords: [SemanticJournalRecord] {
+        let checkInRecords = checkIns.compactMap { checkIn -> SemanticJournalRecord? in
+            guard let notes = checkIn.notes,
+                  !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return SemanticJournalRecord(
+                id: checkIn.id,
+                date: checkIn.entryDate,
+                category: "Daily Check-In",
+                text: notes
+            )
+        }
+        let eventRecords = journalEvents.compactMap { event -> SemanticJournalRecord? in
+            guard let notes = event.notes,
+                  !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return SemanticJournalRecord(
+                id: event.id,
+                date: event.timestamp,
+                category: JournalEventCategory.label(for: event.category),
+                text: notes
+            )
+        }
+        return checkInRecords + eventRecords
+    }
+
+    private func symptomDateRecords(for question: String) -> [SemanticJournalRecord] {
+        guard LocalSemanticJournalRetriever.isWordFindingQuestion(question) else { return [] }
+        let matchingIDs = Set(symptomDefinitions.filter {
+            $0.name.localizedCaseInsensitiveContains("word-finding")
+                || $0.name.localizedCaseInsensitiveContains("word finding")
+        }.map(\.id))
+        guard !matchingIDs.isEmpty else { return [] }
+
+        let checkInsByID = Dictionary(uniqueKeysWithValues: checkIns.map { ($0.id, $0) })
+        let dailyRecords = dailySymptoms.compactMap { observation -> SemanticJournalRecord? in
+            guard matchingIDs.contains(observation.symptomDefinitionID),
+                  let checkIn = checkInsByID[observation.checkInID] else { return nil }
+            return SemanticJournalRecord(
+                id: observation.id,
+                date: checkIn.entryDate,
+                category: "Word-Finding Difficulty",
+                text: "Word-finding difficulty was recorded with severity \(observation.severity)."
+            )
+        }
+        let episodeRecords = symptomEpisodes.compactMap { episode -> SemanticJournalRecord? in
+            guard matchingIDs.contains(episode.symptomDefinitionID) else { return nil }
+            return SemanticJournalRecord(
+                id: episode.id,
+                date: episode.startDate,
+                category: "Word-Finding Difficulty",
+                text: "A word-finding difficulty episode was recorded."
+            )
+        }
+        return dailyRecords + episodeRecords
     }
 
     private func answer() {
@@ -288,6 +436,7 @@ struct AskAboutMyDataView: View {
                 resultText = response.analysisText ?? "No answer was returned."
                 resultTier = response.tier
                 resultPresentation = response.presentation
+                resultProviderNote = response.providerNote
                 step = .result
             } catch {
                 errorMessage = error.localizedDescription

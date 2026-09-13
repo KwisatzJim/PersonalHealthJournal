@@ -308,6 +308,34 @@ final class StatisticsEngineTests: XCTestCase {
         )
 
         XCTAssertEqual(decision.tier, .journalOnly)
+        XCTAssertTrue(decision.reason.contains("Local journal analysis was used instead"))
+    }
+
+    func testAIRouterAnswersExactDateQuestionsFromLocalRetrievedRecords() throws {
+        let approved = AIRequestApproval.approve(AIRequestBuilder.askAboutData(
+            payload: AIAnalysisPayload(
+                period: "Test",
+                focus: "Cognitive Symptoms",
+                question: "When did I have trouble remembering the right words?",
+                aggregates: [],
+                relevantJournalExcerpts: [AIJournalExcerpt(
+                    id: UUID(),
+                    date: date(year: 2026, month: 8, day: 30),
+                    category: "Daily Check-In",
+                    text: "I had difficulty thinking of the right words."
+                )]
+            )
+        ))
+
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: true, privateCloudCompute: true,
+                chatGPT: true, network: true
+            )
+        )
+
+        XCTAssertEqual(decision.tier, .journalOnly)
     }
 
     func testAIRouterRequiresExplicitAvailableChatGPT() throws {
@@ -354,6 +382,27 @@ final class StatisticsEngineTests: XCTestCase {
 
         XCTAssertEqual(response.tier, .journalOnly)
         XCTAssertTrue(response.analysisText?.contains("Average Sleep") == true)
+        XCTAssertTrue(response.providerNote?.contains("Local journal analysis was used instead") == true)
+    }
+
+    func testAIRouterExplainsWhyAppleIntelligenceIsUnavailable() throws {
+        let approved = AIRequestApproval.approve(AIRequestBuilder.aggregateAnalysis(
+            payload: AIAnalysisPayload(period: "Test", focus: "Overall", aggregates: [])
+        ))
+
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: false,
+                privateCloudCompute: false,
+                chatGPT: false,
+                network: false,
+                onDeviceAppleExplanation: "Apple Intelligence is turned off in Settings."
+            )
+        )
+
+        XCTAssertEqual(decision.tier, .journalOnly)
+        XCTAssertTrue(decision.reason.contains("turned off in Settings"))
     }
 
     func testAIMedicalGuardrailsCoverEveryRequiredRule() {
@@ -448,6 +497,133 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(request.privacyPreview.contains("SYSTEM INSTRUCTIONS"))
         XCTAssertFalse(request.privacyDisclosure.journalTextIncluded)
         XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
+    }
+
+    func testSemanticJournalRetrievalRanksLocallyAndLimitsSharedExcerpts() {
+        let firstID = UUID()
+        let records = [
+            SemanticJournalRecord(
+                id: firstID,
+                date: date(year: 2026, month: 9, day: 1),
+                category: "Daily Check-In",
+                text: "I had trouble finding words during a conversation."
+            ),
+            SemanticJournalRecord(
+                id: UUID(),
+                date: date(year: 2026, month: 9, day: 2),
+                category: "Life Event",
+                text: "Had lunch with a friend."
+            ),
+            SemanticJournalRecord(
+                id: UUID(),
+                date: date(year: 2026, month: 9, day: 3),
+                category: "Daily Check-In",
+                text: "Could not remember a familiar name."
+            )
+        ]
+        let distances = [
+            records[0].text: 0.1,
+            records[1].text: 1.2,
+            records[2].text: 0.2
+        ]
+
+        let excerpts = LocalSemanticJournalRetriever.retrieve(
+            question: "When did I have trouble remembering words?",
+            records: records,
+            limit: 1,
+            distance: { _, text in distances[text] }
+        )
+
+        XCTAssertEqual(excerpts.map(\.id), [firstID])
+        XCTAssertEqual(excerpts.first?.text, records[0].text)
+    }
+
+    func testSemanticRetrievalKeepsObviousWordFindingMatchWhenEmbeddingIsWeak() {
+        let record = SemanticJournalRecord(
+            id: UUID(),
+            date: date(year: 2026, month: 8, day: 30),
+            category: "Daily Check-In",
+            text: "Was talking with coworkers and several times had difficulty thinking of the right words"
+        )
+
+        let excerpts = LocalSemanticJournalRetriever.retrieve(
+            question: "Which days did I have trouble remembering the right words?",
+            records: [record],
+            distance: { _, _ in 1.1 }
+        )
+
+        XCTAssertEqual(excerpts.map(\.id), [record.id])
+    }
+
+    func testWordFindingRetrievalExcludesUnrelatedRememberedEntry() {
+        let relevant = SemanticJournalRecord(
+            id: UUID(), date: date(year: 2026, month: 8, day: 30),
+            category: "Daily Check-In",
+            text: "I had difficulty thinking of the right words."
+        )
+        let unrelated = SemanticJournalRecord(
+            id: UUID(), date: date(year: 2026, month: 9, day: 1),
+            category: "Daily Check-In",
+            text: "I remembered to bring my medication."
+        )
+
+        let excerpts = LocalSemanticJournalRetriever.retrieve(
+            question: "When did I have trouble remembering words?",
+            records: [relevant, unrelated],
+            distance: { _, _ in 0.1 }
+        )
+
+        XCTAssertEqual(excerpts.map(\.id), [relevant.id])
+    }
+
+    func testExactDateAnswerPlacesDatesInSummaryWithoutExcerptFindings() async throws {
+        let payload = AIAnalysisPayload(
+            period: "Test", focus: "Cognitive Symptoms",
+            question: "When did I have trouble remembering words?",
+            aggregates: [],
+            relevantJournalExcerpts: [
+                AIJournalExcerpt(
+                    id: UUID(), date: date(year: 2026, month: 8, day: 30),
+                    category: "Daily Check-In", text: "Difficulty thinking of the right words."
+                ),
+                AIJournalExcerpt(
+                    id: UUID(), date: date(year: 2026, month: 9, day: 3),
+                    category: "Word-Finding Difficulty", text: "Word-finding difficulty was recorded."
+                )
+            ]
+        )
+
+        let response = try await LocalAggregateAnalysisAIService().respond(
+            to: AIRequestApproval.approve(AIRequestBuilder.askAboutData(payload: payload))
+        )
+
+        XCTAssertTrue(response.presentation?.summary.contains("Aug 30, 2026") == true)
+        XCTAssertTrue(response.presentation?.summary.contains("Sep 3, 2026") == true)
+        XCTAssertEqual(response.presentation?.keyFindings, [])
+    }
+
+    func testAskAboutDataPrivacyPreviewIncludesOnlyRetrievedJournalText() {
+        let includedText = "I struggled to remember a familiar word."
+        let payload = AIAnalysisPayload(
+            period: "All journal history",
+            focus: "Cognitive Symptoms",
+            question: "When did I have trouble remembering words?",
+            aggregates: [],
+            relevantJournalExcerpts: [AIJournalExcerpt(
+                id: UUID(),
+                date: date(year: 2026, month: 9, day: 1),
+                category: "Daily Check-In",
+                text: includedText
+            )]
+        )
+        let request = AIRequestBuilder.askAboutData(payload: payload)
+
+        XCTAssertTrue(request.privacyDisclosure.journalTextIncluded)
+        XCTAssertTrue(request.privacyDisclosure.included.contains("Relevant journal excerpts"))
+        XCTAssertTrue(request.privacyDisclosure.excluded.contains("Unselected journal records"))
+        XCTAssertTrue(request.privacyPreview.contains(includedText))
+        XCTAssertTrue(request.privacyPreview.contains("selected locally"))
+        XCTAssertTrue(request.privacyPreview.contains("list every supported date"))
     }
 
     func testReportNarrativeIsOptionalGuardedAndGeneratedFromAggregates() async throws {

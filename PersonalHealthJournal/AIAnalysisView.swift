@@ -125,22 +125,46 @@ struct LocalAggregateAnalysisAIService: AIService {
         let text: String
         let summary: String
         let findings: [String]
-        if meaningful.filter({ $0.section != "Data coverage" }).isEmpty {
+        let aggregateFindings = meaningful.filter { $0.section != "Data coverage" }.prefix(8).map {
+            let sample = $0.sampleSize.map { " (n=\($0))" } ?? ""
+            return "\($0.label): \($0.value)\(sample)"
+        }
+        let journalFindings = payload.relevantJournalExcerpts.map {
+            "\($0.date.formatted(date: .abbreviated, time: .omitted)) — \($0.category): \($0.text)"
+        }
+        let isExactDateQuestion = payload.question.map(AIModelRouter.isExactDateQuestion) ?? false
+        if aggregateFindings.isEmpty && journalFindings.isEmpty {
             text = "There is not enough recorded \(payload.focus.lowercased()) data in \(payload.period) to describe a pattern. The coverage figures above show what was available."
             summary = text
             findings = []
         } else {
-            findings = meaningful.filter { $0.section != "Data coverage" }.prefix(8).map {
-                let sample = $0.sampleSize.map { " (n=\($0))" } ?? ""
-                return "\($0.label): \($0.value)\(sample)"
+            findings = isExactDateQuestion ? [] : journalFindings + aggregateFindings
+            if isExactDateQuestion, !payload.relevantJournalExcerpts.isEmpty {
+                let calendar = Calendar.autoupdatingCurrent
+                let dates = Array(Set(payload.relevantJournalExcerpts.map {
+                    calendar.startOfDay(for: $0.date)
+                })).sorted()
+                let dateText = dates.map { $0.formatted(date: .abbreviated, time: .omitted) }
+                    .formatted(.list(type: .and))
+                summary = "Matching records were found on \(dateText)."
+            } else {
+                summary = payload.question.map { "The selected recorded data relevant to “\($0)” is summarized below." }
+                    ?? "For \(payload.period), the locally calculated \(payload.focus.lowercased()) summaries show:"
             }
-            summary = payload.question.map { "The selected recorded data relevant to “\($0)” is summarized below." }
-                ?? "For \(payload.period), the locally calculated \(payload.focus.lowercased()) summaries show:"
-            let plainTextDetails = meaningful.filter { $0.section != "Data coverage" }.prefix(8).map {
+            let aggregateDetails = meaningful.filter { $0.section != "Data coverage" }.prefix(8).map {
                 let sample = $0.sampleSize.map { " (n=\($0))" } ?? ""
                 return "• [\($0.source)] \($0.label): \($0.value)\(sample)"
-            }.joined(separator: "\n")
+            }
+            let journalDetails = payload.relevantJournalExcerpts.map {
+                "• [Journal] \($0.date.formatted(date: .abbreviated, time: .omitted)) — \($0.category): \($0.text)"
+            }
+            let plainTextDetails = (journalDetails + aggregateDetails).joined(separator: "\n")
             text = "\(summary)\n\n\(plainTextDetails)\n\nThis limited interpretation does not establish a diagnosis or cause. Missing entries are unknown rather than normal findings. Medication decisions should be discussed with a clinician."
+        }
+
+        var dataUsed = Array(Set(meaningful.map { "\($0.section) — \($0.source)" })).sorted()
+        if !payload.relevantJournalExcerpts.isEmpty {
+            dataUsed.insert("\(payload.relevantJournalExcerpts.count) locally selected journal excerpt\(payload.relevantJournalExcerpts.count == 1 ? "" : "s")", at: 0)
         }
 
         return AIServiceResponse(
@@ -150,7 +174,7 @@ struct LocalAggregateAnalysisAIService: AIService {
             presentation: AIAnalysisPresentation(
                 summary: summary,
                 keyFindings: findings,
-                dataUsed: Array(Set(meaningful.map { "\($0.section) — \($0.source)" })).sorted(),
+                dataUsed: dataUsed,
                 limitations: [
                     "This interpretation does not establish a diagnosis or cause.",
                     "Missing entries are unknown rather than normal findings.",
@@ -185,6 +209,7 @@ struct AIAnalysisView: View {
     @State private var resultText = ""
     @State private var resultTier = AITier.journalOnly
     @State private var resultPresentation: AIAnalysisPresentation?
+    @State private var resultProviderNote: String?
     @State private var step = Step.configure
     @State private var isContinuing = false
     @State private var errorMessage: String?
@@ -255,6 +280,11 @@ struct AIAnalysisView: View {
         Section {
             Label(resultTier.label, systemImage: resultTier == .onDeviceApple ? "apple.intelligence" : "iphone")
                 .foregroundStyle(.secondary)
+            if let providerNote = resultProviderNote {
+                Text(providerNote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         } footer: {
             Text("This output is an interpretation of recorded aggregates, not a diagnosis or a replacement for medical care.")
         }
@@ -317,6 +347,7 @@ struct AIAnalysisView: View {
                 resultText = response.analysisText ?? "No analysis was returned."
                 resultTier = response.tier
                 resultPresentation = response.presentation
+                resultProviderNote = response.providerNote
                 step = .result
             } catch {
                 errorMessage = error.localizedDescription
