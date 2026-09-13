@@ -24,6 +24,8 @@ Implemented Phase 47 milestones:
 - Routing considers both record count and estimated payload size, preserving room in the on-device model's context window.
 - Provider responses are checked for the reviewed request, expected tier, and usable content before display.
 - Offline requests stay local and explain when connectivity prevents Private Cloud Compute use.
+- Exact-date questions with no retrieved evidence say so directly and do not display unrelated aggregates as matching events.
+- Exact-date questions about named catalog symptoms require positive text evidence or a structured symptom record above severity zero.
 
 Private Cloud Compute is not enabled in the current Xcode 26/iOS 26 build. Apple now documents `PrivateCloudComputeLanguageModel` as an iOS 27-or-later beta that requires an Apple-approved managed entitlement. Requesting that entitlement requires the Account Holder of a paid Apple Developer Program membership; a free Personal Team account is not sufficient under the current process. ChatGPT is not enabled in this checkout. A production ChatGPT integration must use a secure server boundary and must never embed a normal OpenAI API key in the iPhone app.
 

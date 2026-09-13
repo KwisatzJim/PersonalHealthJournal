@@ -823,6 +823,29 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(excerpts.map(\.id), [relevant.id])
     }
 
+    func testNamedSymptomDateRetrievalRequiresPositiveEvidence() {
+        let matching = SemanticJournalRecord(
+            id: UUID(), date: date(year: 2026, month: 9, day: 1),
+            category: "Daily Check-In", text: "My left hand felt numb this afternoon."
+        )
+        let negated = SemanticJournalRecord(
+            id: UUID(), date: date(year: 2026, month: 9, day: 2),
+            category: "Daily Check-In", text: "I had no numbness today."
+        )
+        let unrelated = SemanticJournalRecord(
+            id: UUID(), date: date(year: 2026, month: 9, day: 3),
+            category: "Daily Check-In", text: "I felt tired after lunch."
+        )
+
+        let records = LocalSemanticJournalRetriever.recordsSupportingNamedSymptoms(
+            question: "On what date did I have numbness?",
+            symptomNames: ["Numbness / Tingling", "Fatigue"],
+            records: [matching, negated, unrelated]
+        )
+
+        XCTAssertEqual(records, [matching])
+    }
+
     func testExactDateAnswerPlacesDatesInSummaryWithoutExcerptFindings() async throws {
         let payload = AIAnalysisPayload(
             period: "Test", focus: "Cognitive Symptoms",
@@ -847,6 +870,34 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(response.presentation?.summary.contains("Aug 30, 2026") == true)
         XCTAssertTrue(response.presentation?.summary.contains("Sep 3, 2026") == true)
         XCTAssertEqual(response.presentation?.keyFindings, [])
+    }
+
+    func testExactDateAnswerWithNoRetrievedRecordsDoesNotListUnrelatedAggregates() async throws {
+        let payload = AIAnalysisPayload(
+            period: "Last 30 Days",
+            focus: "Cognitive Symptoms",
+            question: "When did I have trouble remembering words?",
+            aggregates: [AIAggregateValue(
+                section: "Cognitive symptoms",
+                label: "Brain Fog",
+                value: "4 recorded days",
+                sampleSize: 4,
+                source: "User-entered aggregate"
+            )],
+            relevantJournalExcerpts: []
+        )
+
+        let response = try await LocalAggregateAnalysisAIService().respond(
+            to: AIRequestApproval.approve(AIRequestBuilder.askAboutData(payload: payload))
+        )
+
+        XCTAssertEqual(
+            response.presentation?.summary,
+            "No matching dated journal or symptom records were found for this question in Last 30 Days."
+        )
+        XCTAssertEqual(response.presentation?.keyFindings, [])
+        XCTAssertFalse(response.analysisText?.contains("Brain Fog") == true)
+        XCTAssertTrue(response.analysisText?.contains("Missing entries are unknown") == true)
     }
 
     func testAskAboutDataPrivacyPreviewIncludesOnlyRetrievedJournalText() {

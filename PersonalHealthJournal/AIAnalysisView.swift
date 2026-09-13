@@ -133,7 +133,11 @@ struct LocalAggregateAnalysisAIService: AIService {
             "\($0.date.formatted(date: .abbreviated, time: .omitted)) — \($0.category): \($0.text)"
         }
         let isExactDateQuestion = payload.question.map(AIModelRouter.isExactDateQuestion) ?? false
-        if aggregateFindings.isEmpty && journalFindings.isEmpty {
+        if isExactDateQuestion && journalFindings.isEmpty {
+            summary = "No matching dated journal or symptom records were found for this question in \(payload.period)."
+            text = "\(summary) Missing entries are unknown; this does not mean the symptom or event did not occur."
+            findings = []
+        } else if aggregateFindings.isEmpty && journalFindings.isEmpty {
             text = "There is not enough recorded \(payload.focus.lowercased()) data in \(payload.period) to describe a pattern. The coverage figures above show what was available."
             summary = text
             findings = []

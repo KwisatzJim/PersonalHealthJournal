@@ -79,6 +79,43 @@ enum LocalSemanticJournalRetriever {
         return (text.contains("word") || text.contains("name"))
             && (text.contains("remember") || text.contains("recall") || text.contains("find") || text.contains("think"))
     }
+
+    static func matchingSymptomNames(question: String, symptomNames: [String]) -> [String] {
+        let questionWords = words(in: question)
+        return symptomNames.filter { name in
+            words(in: name).contains { symptomWord in
+                questionWords.contains { wordsReferToSameTerm($0, symptomWord) }
+            }
+        }
+    }
+
+    static func recordsSupportingNamedSymptoms(
+        question: String,
+        symptomNames: [String],
+        records: [SemanticJournalRecord]
+    ) -> [SemanticJournalRecord] {
+        guard AIModelRouter.isExactDateQuestion(question) else { return records }
+        let matchingNames = matchingSymptomNames(question: question, symptomNames: symptomNames)
+        guard !matchingNames.isEmpty else { return records }
+        let evidenceWords = matchingNames.flatMap(words)
+
+        return records.filter { record in
+            let recordWords = words(in: record.text)
+            return recordWords.indices.contains { index in
+                guard evidenceWords.contains(where: { wordsReferToSameTerm(recordWords[index], $0) }) else {
+                    return false
+                }
+                let precedingWords = recordWords[max(0, index - 2)..<index]
+                return !precedingWords.contains(where: { ["no", "not", "without", "denies", "denied"].contains($0) })
+            }
+        }
+    }
+
+    private static func wordsReferToSameTerm(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs == rhs { return true }
+        guard lhs.count >= 4, rhs.count >= 4 else { return false }
+        return lhs.prefix(4) == rhs.prefix(4)
+    }
 }
 
 enum AIQuestionDataset: String, CaseIterable, Hashable, Identifiable {
@@ -358,9 +395,15 @@ struct AskAboutMyDataView: View {
     private func preparePreview() {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         selectedDatasets = AIQuestionRouter.datasets(for: trimmed)
+        let symptomNames = symptomDefinitions.map(\.name)
+        let journalRecords = LocalSemanticJournalRetriever.recordsSupportingNamedSymptoms(
+            question: trimmed,
+            symptomNames: symptomNames,
+            records: semanticJournalRecords
+        )
         let relevantJournalExcerpts = LocalSemanticJournalRetriever.retrieve(
             question: trimmed,
-            records: semanticJournalRecords + symptomDateRecords(for: trimmed)
+            records: journalRecords + symptomDateRecords(for: trimmed)
         )
         let payload = AIQuestionSummaryBuilder.payload(
             question: trimmed, current: currentReport, previous: previousReport,
@@ -396,31 +439,36 @@ struct AskAboutMyDataView: View {
     }
 
     private func symptomDateRecords(for question: String) -> [SemanticJournalRecord] {
-        guard LocalSemanticJournalRetriever.isWordFindingQuestion(question) else { return [] }
-        let matchingIDs = Set(symptomDefinitions.filter {
-            $0.name.localizedCaseInsensitiveContains("word-finding")
-                || $0.name.localizedCaseInsensitiveContains("word finding")
-        }.map(\.id))
+        let matchingNames = Set(LocalSemanticJournalRetriever.matchingSymptomNames(
+            question: question,
+            symptomNames: symptomDefinitions.map(\.name)
+        ))
+        let matchingDefinitions = symptomDefinitions.filter { matchingNames.contains($0.name) }
+        let matchingIDs = Set(matchingDefinitions.map(\.id))
+        let namesByID = Dictionary(uniqueKeysWithValues: matchingDefinitions.map { ($0.id, $0.name) })
         guard !matchingIDs.isEmpty else { return [] }
 
         let checkInsByID = Dictionary(uniqueKeysWithValues: checkIns.map { ($0.id, $0) })
         let dailyRecords = dailySymptoms.compactMap { observation -> SemanticJournalRecord? in
-            guard matchingIDs.contains(observation.symptomDefinitionID),
+            guard observation.severity > 0,
+                  matchingIDs.contains(observation.symptomDefinitionID),
+                  let symptomName = namesByID[observation.symptomDefinitionID],
                   let checkIn = checkInsByID[observation.checkInID] else { return nil }
             return SemanticJournalRecord(
                 id: observation.id,
                 date: checkIn.entryDate,
-                category: "Word-Finding Difficulty",
-                text: "Word-finding difficulty was recorded with severity \(observation.severity)."
+                category: symptomName,
+                text: "\(symptomName) was recorded with severity \(observation.severity)."
             )
         }
         let episodeRecords = symptomEpisodes.compactMap { episode -> SemanticJournalRecord? in
-            guard matchingIDs.contains(episode.symptomDefinitionID) else { return nil }
+            guard matchingIDs.contains(episode.symptomDefinitionID),
+                  let symptomName = namesByID[episode.symptomDefinitionID] else { return nil }
             return SemanticJournalRecord(
                 id: episode.id,
                 date: episode.startDate,
-                category: "Word-Finding Difficulty",
-                text: "A word-finding difficulty episode was recorded."
+                category: symptomName,
+                text: "A \(symptomName) episode was recorded."
             )
         }
         return dailyRecords + episodeRecords
