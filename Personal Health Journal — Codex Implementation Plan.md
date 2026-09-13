@@ -1830,3 +1830,37 @@ The most important instruction for Codex throughout this project is:
 > Build a little, verify it works, preserve what already works, then continue.
 
 Reliability and data preservation are more important than development speed.
+
+---
+
+# 57. Phase 47 — AI Architecture Refactor
+
+Refactor AI access behind a central routing service. The routing order is local journal analysis, Apple's on-device Foundation Model when appropriate and available, Apple Private Cloud Compute for larger Apple-model work when a public SDK API is available, and ChatGPT only when configured and explicitly requested or separately approved.
+
+Keep the journal database and HealthKit-derived data authoritative. Models receive only an approved, minimized request payload and never access persistence or HealthKit directly. A failed Apple model must fall back locally without silently transferring information to ChatGPT.
+
+Implementation note (September 2026): Xcode 26.6 exposes `SystemLanguageModel` and `LanguageModelSession` on iOS 26, but the installed iOS 26.5 SDK does not expose `PrivateCloudComputeLanguageModel`. Keep PCC as a routed capability boundary and do not fabricate an unsupported adapter.
+
+---
+
+# 58. Phase 48 — AI Analysis Readability Redesign
+
+Replace dense AI prose with calm, accessible SwiftUI sections for summary, key findings, observed data, interpretation, supporting details, limitations, and data used. Prefer typed model output and progressive disclosure while allowing conversational answers where appropriate.
+
+---
+
+# 59. Phase 49 — Password Manager AutoFill
+
+Inspect the actual credential field before changing it. Use the correct password or username content type only where iOS Password AutoFill legitimately applies, preserve Keychain storage, and verify both Apple Passwords and a third-party provider when practical.
+
+---
+
+# 60. Phase 50 — AI Routing, Privacy, and Failure Testing
+
+Test every provider availability state, offline behavior, explicit ChatGPT selection, malformed output, large and empty datasets, partial HealthKit access, and provider failures. Verify that routing cannot cross provider boundaries unexpectedly and that failures never mutate journal or HealthKit-derived data.
+
+---
+
+# 61. Phase 51 — Migration and Regression Review
+
+Verify existing data, journal CRUD, HealthKit, AI Analysis, Ask About My Data, Settings, secure credentials, offline launch, and launch without Apple Intelligence. Do not perform a destructive database migration or remove an existing provider until its replacement has been tested.

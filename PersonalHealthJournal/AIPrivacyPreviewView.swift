@@ -4,6 +4,7 @@ struct AIPrivacyPreviewView: View {
     let request: AIRequestDraft
     let isContinuing: Bool
     let onContinue: () -> Void
+    @State private var showsExactPayload = false
 
     var body: some View {
         Section {
@@ -31,10 +32,18 @@ struct AIPrivacyPreviewView: View {
             Text("Not Included")
         }
 
-        Section("Exact Request Payload") {
-            Text(request.privacyPreview)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
+        Section {
+            DisclosureGroup(isExpanded: $showsExactPayload) {
+                Text(request.privacyPreview)
+                    .font(.footnote.monospaced())
+                    .lineSpacing(4)
+                    .padding(.vertical, 8)
+                    .textSelection(.enabled)
+            } label: {
+                Label("Exact Request Payload", systemImage: "doc.plaintext")
+            }
+        } footer: {
+            Text("Optional: expand this section to inspect the complete request.")
         }
 
         Section {

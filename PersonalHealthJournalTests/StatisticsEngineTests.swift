@@ -244,6 +244,116 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(response.analysisText?.contains("does not establish a diagnosis or cause") == true)
         XCTAssertTrue(response.analysisText?.contains("Missing entries are unknown") == true)
         XCTAssertTrue(response.analysisText?.contains("Medication decisions should be discussed with a clinician") == true)
+        XCTAssertEqual(response.presentation?.keyFindings, ["Average Sleep: 7h (n=6)"])
+        XCTAssertEqual(response.presentation?.dataUsed, ["Sleep summaries — Apple Health aggregate"])
+        XCTAssertEqual(response.presentation?.limitations.count, 3)
+    }
+
+    func testAIRouterPrefersOnDeviceForSmallAutomaticRequests() throws {
+        let approved = AIRequestApproval.approve(AIRequestBuilder.aggregateAnalysis(
+            payload: AIAnalysisPayload(
+                period: "Last 7 Days",
+                focus: "Sleep",
+                aggregates: [AIAggregateValue(
+                    section: "Sleep", label: "Average", value: "7h",
+                    sampleSize: 6, source: "Apple Health aggregate"
+                )]
+            )
+        ))
+
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: true, privateCloudCompute: true,
+                chatGPT: true, network: true
+            )
+        )
+
+        XCTAssertEqual(decision.tier, .onDeviceApple)
+    }
+
+    func testAIRouterUsesPCCForLargeRequestsWhenAvailable() throws {
+        let aggregates = (0...AIModelRouter.practicalOnDeviceAggregateLimit).map {
+            AIAggregateValue(
+                section: "Test", label: "Value \($0)", value: "1",
+                sampleSize: 1, source: "Local aggregate"
+            )
+        }
+        let approved = AIRequestApproval.approve(AIRequestBuilder.aggregateAnalysis(
+            payload: AIAnalysisPayload(period: "Test", focus: "Overall", aggregates: aggregates)
+        ))
+
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: true, privateCloudCompute: true,
+                chatGPT: true, network: true
+            )
+        )
+
+        XCTAssertEqual(decision.tier, .privateCloudCompute)
+    }
+
+    func testAIRouterNeverSilentlyEscalatesAutomaticRequestToChatGPT() throws {
+        let approved = AIRequestApproval.approve(AIRequestBuilder.askAboutData(
+            payload: AIAnalysisPayload(period: "Test", focus: "Overall", question: "What changed?", aggregates: [])
+        ))
+
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: false, privateCloudCompute: false,
+                chatGPT: true, network: true
+            )
+        )
+
+        XCTAssertEqual(decision.tier, .journalOnly)
+    }
+
+    func testAIRouterRequiresExplicitAvailableChatGPT() throws {
+        let approved = AIRequestApproval.approve(AIRequestBuilder.askAboutData(
+            payload: AIAnalysisPayload(period: "Test", focus: "Overall", question: "Analyze deeply", aggregates: [])
+        ))
+        let available = AIProviderAvailability(
+            onDeviceApple: false, privateCloudCompute: false,
+            chatGPT: true, network: true
+        )
+
+        XCTAssertEqual(
+            try AIModelRouter.selectTier(
+                for: approved, availability: available, analysisLevel: .deeperChatGPT
+            ).tier,
+            .chatGPT
+        )
+        XCTAssertThrowsError(try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: false, privateCloudCompute: false,
+                chatGPT: false, network: true
+            ),
+            analysisLevel: .deeperChatGPT
+        ))
+    }
+
+    func testRoutedAIServiceFallsBackLocallyWithoutCloudTransfer() async throws {
+        let approved = AIRequestApproval.approve(AIRequestBuilder.aggregateAnalysis(
+            payload: AIAnalysisPayload(
+                period: "Last 7 Days", focus: "Sleep",
+                aggregates: [AIAggregateValue(
+                    section: "Sleep", label: "Average Sleep", value: "7h",
+                    sampleSize: 6, source: "Apple Health aggregate"
+                )]
+            )
+        ))
+        let service = RoutedAIService(availability: AIProviderAvailability(
+            onDeviceApple: false, privateCloudCompute: false,
+            chatGPT: true, network: true
+        ))
+
+        let response = try await service.respond(to: approved)
+
+        XCTAssertEqual(response.tier, .journalOnly)
+        XCTAssertTrue(response.analysisText?.contains("Average Sleep") == true)
     }
 
     func testAIMedicalGuardrailsCoverEveryRequiredRule() {

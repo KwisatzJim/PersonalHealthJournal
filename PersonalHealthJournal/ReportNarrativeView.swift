@@ -129,7 +129,7 @@ struct ReportNarrativeSection: View {
         let approved = AIRequestApproval.approve(requestDraft)
         Task {
             do {
-                let response = try await LocalReportNarrativeAIService().respond(to: approved)
+                let response = try await RoutedAIService().respond(to: approved)
                 narrative = response.analysisText
                 isPresentingPreview = false
             } catch {

@@ -1,4 +1,88 @@
 import Foundation
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+enum AITier: String, Codable, Equatable {
+    case journalOnly
+    case onDeviceApple
+    case privateCloudCompute
+    case chatGPT
+
+    var label: String {
+        switch self {
+        case .journalOnly: "Local journal analysis"
+        case .onDeviceApple: "On-device Apple Intelligence"
+        case .privateCloudCompute: "Apple Private Cloud Compute"
+        case .chatGPT: "ChatGPT"
+        }
+    }
+}
+
+enum AIAnalysisLevel: Equatable {
+    /// Keeps data in the app or Apple's model environment. It never silently selects ChatGPT.
+    case automatic
+    case appleOnly
+    case deeperChatGPT
+}
+
+struct AIProviderAvailability: Equatable {
+    let onDeviceApple: Bool
+    let privateCloudCompute: Bool
+    let chatGPT: Bool
+    let network: Bool
+
+    static var current: AIProviderAvailability {
+        AIProviderAvailability(
+            onDeviceApple: AppleFoundationModelAIService.isAvailable,
+            // Xcode 26.6 / iOS 26.5 has no public PrivateCloudComputeLanguageModel API.
+            privateCloudCompute: false,
+            // This checkout has no ChatGPT client or credential store yet.
+            chatGPT: false,
+            network: true
+        )
+    }
+}
+
+struct AIRoutingDecision: Equatable {
+    let tier: AITier
+    let reason: String
+}
+
+enum AIModelRouter {
+    // These rows are concise aggregates, not raw journal or HealthKit records.
+    // Sixty accommodates a normal 30-day Overall analysis without forcing it
+    // away from the on-device model.
+    static let practicalOnDeviceAggregateLimit = 60
+
+    static func selectTier(
+        for request: ApprovedAIRequest,
+        availability: AIProviderAvailability,
+        analysisLevel: AIAnalysisLevel = .automatic
+    ) throws -> AIRoutingDecision {
+        if analysisLevel == .deeperChatGPT {
+            guard availability.chatGPT, availability.network else {
+                throw AIServiceError.requestedProviderUnavailable
+            }
+            return AIRoutingDecision(tier: .chatGPT, reason: "The user explicitly requested deeper ChatGPT analysis.")
+        }
+
+        guard request.draft.purpose != .historicalNoteImport else {
+            return AIRoutingDecision(tier: .journalOnly, reason: "Historical import keeps its reviewed local extraction behavior.")
+        }
+
+        let aggregateCount = request.draft.analysis?.aggregates.count ?? 0
+        if aggregateCount <= practicalOnDeviceAggregateLimit, availability.onDeviceApple {
+            return AIRoutingDecision(tier: .onDeviceApple, reason: "The request fits the practical on-device context limit.")
+        }
+        if availability.privateCloudCompute, availability.network {
+            return AIRoutingDecision(tier: .privateCloudCompute, reason: "The request is too large for the on-device policy.")
+        }
+
+        // Automatic routing deliberately stays local rather than crossing into ChatGPT.
+        return AIRoutingDecision(tier: .journalOnly, reason: "No eligible Apple model is available; use local journal analysis.")
+    }
+}
 
 enum AIRequestPurpose: String, Codable, Equatable {
     case historicalNoteImport
@@ -197,6 +281,15 @@ struct AIServiceResponse: Equatable {
     let requestID: UUID
     let historicalProposals: [HistoricalAIProposal]
     let analysisText: String?
+    var tier: AITier = .journalOnly
+    var presentation: AIAnalysisPresentation? = nil
+}
+
+struct AIAnalysisPresentation: Equatable {
+    let summary: String
+    let keyFindings: [String]
+    let dataUsed: [String]
+    let limitations: [String]
 }
 
 protocol AIService {
@@ -205,13 +298,120 @@ protocol AIService {
 
 enum AIServiceError: LocalizedError {
     case unsupportedPurpose
+    case requestedProviderUnavailable
+    case providerUnavailable
 
     var errorDescription: String? {
         switch self {
         case .unsupportedPurpose:
             "This AI request type is not supported."
+        case .requestedProviderUnavailable:
+            "The requested AI provider is not configured or currently available. No information was sent."
+        case .providerUnavailable:
+            "The selected AI provider is not currently available."
         }
     }
+}
+
+/// Central entry point for model selection. Views ask for an operation; they do not choose a provider.
+struct RoutedAIService: AIService {
+    let availability: AIProviderAvailability
+    var analysisLevel: AIAnalysisLevel = .automatic
+
+    init(availability: AIProviderAvailability = .current, analysisLevel: AIAnalysisLevel = .automatic) {
+        self.availability = availability
+        self.analysisLevel = analysisLevel
+    }
+
+    func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
+        let decision = try AIModelRouter.selectTier(
+            for: request,
+            availability: availability,
+            analysisLevel: analysisLevel
+        )
+
+        switch decision.tier {
+        case .journalOnly:
+            return try await localService(for: request).respond(to: request)
+        case .onDeviceApple:
+            do {
+                return try await AppleFoundationModelAIService().respond(to: request)
+            } catch {
+                // Foundation Models failure must not break the journal or trigger a cloud transfer.
+                return try await localService(for: request).respond(to: request)
+            }
+        case .privateCloudCompute, .chatGPT:
+            // These adapters are intentionally not fabricated when their APIs/clients are absent.
+            throw AIServiceError.providerUnavailable
+        }
+    }
+
+    private func localService(for request: ApprovedAIRequest) -> any AIService {
+        switch request.draft.purpose {
+        case .historicalNoteImport:
+            LocalHistoricalImportAIService()
+        case .aggregateAnalysis, .askAboutData:
+            LocalAggregateAnalysisAIService()
+        case .reportNarrative:
+            LocalReportNarrativeAIService()
+        }
+    }
+}
+
+struct AppleFoundationModelAIService: AIService {
+    static var isAvailable: Bool {
+#if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            return SystemLanguageModel.default.isAvailable
+        }
+#endif
+        return false
+    }
+
+    func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
+        guard request.draft.purpose == .aggregateAnalysis
+                || request.draft.purpose == .askAboutData
+                || request.draft.purpose == .reportNarrative,
+              request.draft.analysis != nil else {
+            throw AIServiceError.unsupportedPurpose
+        }
+
+#if canImport(FoundationModels)
+        if #available(iOS 26.0, *) {
+            let model = SystemLanguageModel.default
+            guard model.isAvailable else { throw AIServiceError.providerUnavailable }
+            let session = LanguageModelSession(
+                model: model,
+                instructions: request.draft.systemInstructions ?? "Summarize only the supplied information."
+            )
+            let response = try await session.respond(to: request.draft.privacyPreview)
+            return AIServiceResponse(
+                requestID: request.draft.id,
+                historicalProposals: [],
+                analysisText: response.content,
+                tier: .onDeviceApple,
+                presentation: AIAnalysisPresentation(
+                    summary: response.content,
+                    keyFindings: [],
+                    dataUsed: Self.dataUsed(for: request),
+                    limitations: Self.limitations
+                )
+            )
+        }
+#endif
+        throw AIServiceError.providerUnavailable
+    }
+
+    private static func dataUsed(for request: ApprovedAIRequest) -> [String] {
+        guard let payload = request.draft.analysis else { return [] }
+        return Array(Set(payload.aggregates.map { "\($0.section) — \($0.source)" })).sorted()
+    }
+
+    private static let limitations = [
+        "AI interpretation is not a diagnosis and cannot establish cause.",
+        "Missing entries are unknown rather than normal findings.",
+        "Medication decisions should be discussed with a clinician."
+    ]
 }
 
 /// A local Phase 35 implementation used to exercise the service boundary safely.

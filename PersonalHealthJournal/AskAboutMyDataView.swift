@@ -149,6 +149,8 @@ struct AskAboutMyDataView: View {
     @State private var healthSnapshot: HealthKitSnapshot?
     @State private var requestDraft: AIRequestDraft?
     @State private var resultText = ""
+    @State private var resultTier = AITier.journalOnly
+    @State private var resultPresentation: AIAnalysisPresentation?
     @State private var step = Step.question
     @State private var isContinuing = false
     @State private var errorMessage: String?
@@ -222,9 +224,16 @@ struct AskAboutMyDataView: View {
                 Label($0.label, systemImage: "checkmark.circle.fill")
             }
         }
-        Section("Answer from Recorded Summaries") { Text(resultText) }
+        if let resultPresentation {
+            AIAnalysisPresentationSections(presentation: resultPresentation)
+        } else {
+            Section("Answer from Recorded Summaries") {
+                Text(resultText)
+                    .lineSpacing(4)
+            }
+        }
         Section {
-            Label("Local prototype — no network AI provider is connected yet.", systemImage: "iphone")
+            Label(resultTier.label, systemImage: resultTier == .onDeviceApple ? "apple.intelligence" : "iphone")
                 .foregroundStyle(.secondary)
         } footer: {
             Text("This answer is based only on the reviewed aggregates and remains subject to the medical guardrails.")
@@ -275,8 +284,10 @@ struct AskAboutMyDataView: View {
         let approved = AIRequestApproval.approve(requestDraft)
         Task {
             do {
-                let response = try await LocalAggregateAnalysisAIService().respond(to: approved)
+                let response = try await RoutedAIService().respond(to: approved)
                 resultText = response.analysisText ?? "No answer was returned."
+                resultTier = response.tier
+                resultPresentation = response.presentation
                 step = .result
             } catch {
                 errorMessage = error.localizedDescription

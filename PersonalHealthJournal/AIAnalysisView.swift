@@ -123,22 +123,40 @@ struct LocalAggregateAnalysisAIService: AIService {
 
         let meaningful = payload.aggregates.filter { !$0.value.hasPrefix("No recorded") }
         let text: String
+        let summary: String
+        let findings: [String]
         if meaningful.filter({ $0.section != "Data coverage" }).isEmpty {
             text = "There is not enough recorded \(payload.focus.lowercased()) data in \(payload.period) to describe a pattern. The coverage figures above show what was available."
+            summary = text
+            findings = []
         } else {
-            let details = meaningful.prefix(8).map {
+            findings = meaningful.filter { $0.section != "Data coverage" }.prefix(8).map {
+                let sample = $0.sampleSize.map { " (n=\($0))" } ?? ""
+                return "\($0.label): \($0.value)\(sample)"
+            }
+            summary = payload.question.map { "The selected recorded data relevant to “\($0)” is summarized below." }
+                ?? "For \(payload.period), the locally calculated \(payload.focus.lowercased()) summaries show:"
+            let plainTextDetails = meaningful.filter { $0.section != "Data coverage" }.prefix(8).map {
                 let sample = $0.sampleSize.map { " (n=\($0))" } ?? ""
                 return "• [\($0.source)] \($0.label): \($0.value)\(sample)"
             }.joined(separator: "\n")
-            let opening = payload.question.map { "For your question, “\($0)”, the selected local summaries show:" }
-                ?? "For \(payload.period), the locally calculated \(payload.focus.lowercased()) summaries show:"
-            text = "\(opening)\n\n\(details)\n\nThis limited interpretation does not establish a diagnosis or cause. Missing entries are unknown rather than normal findings. Medication decisions should be discussed with a clinician."
+            text = "\(summary)\n\n\(plainTextDetails)\n\nThis limited interpretation does not establish a diagnosis or cause. Missing entries are unknown rather than normal findings. Medication decisions should be discussed with a clinician."
         }
 
         return AIServiceResponse(
             requestID: request.draft.id,
             historicalProposals: [],
-            analysisText: text
+            analysisText: text,
+            presentation: AIAnalysisPresentation(
+                summary: summary,
+                keyFindings: findings,
+                dataUsed: Array(Set(meaningful.map { "\($0.section) — \($0.source)" })).sorted(),
+                limitations: [
+                    "This interpretation does not establish a diagnosis or cause.",
+                    "Missing entries are unknown rather than normal findings.",
+                    "Medication decisions should be discussed with a clinician."
+                ]
+            )
         )
     }
 }
@@ -165,6 +183,8 @@ struct AIAnalysisView: View {
     @State private var healthSnapshot: HealthKitSnapshot?
     @State private var requestDraft: AIRequestDraft?
     @State private var resultText = ""
+    @State private var resultTier = AITier.journalOnly
+    @State private var resultPresentation: AIAnalysisPresentation?
     @State private var step = Step.configure
     @State private var isContinuing = false
     @State private var errorMessage: String?
@@ -225,11 +245,15 @@ struct AIAnalysisView: View {
     }
 
     @ViewBuilder private var resultSections: some View {
-        Section("Analysis of Recorded Summaries") {
-            Text(resultText)
+        if let resultPresentation {
+            AIAnalysisPresentationSections(presentation: resultPresentation)
+        } else {
+            Section("Analysis of Recorded Summaries") {
+                Text(resultText)
+            }
         }
         Section {
-            Label("Local prototype — no network AI provider is connected yet.", systemImage: "iphone")
+            Label(resultTier.label, systemImage: resultTier == .onDeviceApple ? "apple.intelligence" : "iphone")
                 .foregroundStyle(.secondary)
         } footer: {
             Text("This output is an interpretation of recorded aggregates, not a diagnosis or a replacement for medical care.")
@@ -289,13 +313,62 @@ struct AIAnalysisView: View {
         let approved = AIRequestApproval.approve(requestDraft)
         Task {
             do {
-                let response = try await LocalAggregateAnalysisAIService().respond(to: approved)
+                let response = try await RoutedAIService().respond(to: approved)
                 resultText = response.analysisText ?? "No analysis was returned."
+                resultTier = response.tier
+                resultPresentation = response.presentation
                 step = .result
             } catch {
                 errorMessage = error.localizedDescription
             }
             isContinuing = false
+        }
+    }
+}
+
+struct AIAnalysisPresentationSections: View {
+    let presentation: AIAnalysisPresentation
+    @State private var showsDataUsed = false
+    @State private var showsLimitations = false
+
+    var body: some View {
+        Section("Summary") {
+            Text(presentation.summary)
+                .font(.body)
+                .lineSpacing(4)
+                .padding(.vertical, 4)
+        }
+
+        if !presentation.keyFindings.isEmpty {
+            Section("Key Findings") {
+                ForEach(Array(presentation.keyFindings.enumerated()), id: \.offset) { _, finding in
+                    Label {
+                        Text(finding)
+                            .lineSpacing(3)
+                    } icon: {
+                        Image(systemName: "circle.fill")
+                            .font(.system(size: 6))
+                            .foregroundStyle(.tint)
+                    }
+                    .padding(.vertical, 3)
+                }
+            }
+        }
+
+        Section("Supporting Details") {
+            DisclosureGroup("Data Used", isExpanded: $showsDataUsed) {
+                ForEach(presentation.dataUsed, id: \.self) { item in
+                    Text(item)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            DisclosureGroup("Limitations", isExpanded: $showsLimitations) {
+                ForEach(presentation.limitations, id: \.self) { item in
+                    Text(item)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+                }
+            }
         }
     }
 }
