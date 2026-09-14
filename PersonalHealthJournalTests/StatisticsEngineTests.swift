@@ -1606,6 +1606,24 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertNil(HealthKitSymptomMapping.mapping(forLocalName: "Headache", isBuiltIn: false))
     }
 
+    func testHealthKitPercentageValuesAreConvertedFromFractionsForDisplay() {
+        XCTAssertEqual(
+            HealthKitService.displayValue(0.95, healthKitUnit: "%"),
+            95,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            HealthKitService.displayValue(0.275, healthKitUnit: "%"),
+            27.5,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            HealthKitService.displayValue(72, healthKitUnit: "count/min"),
+            72,
+            accuracy: 0.000_001
+        )
+    }
+
     @MainActor
     func testOverallMoodMapsExplicitlyToStateOfMindValence() {
         XCTAssertEqual(HealthKitService.stateOfMindValence(for: 1), -1)

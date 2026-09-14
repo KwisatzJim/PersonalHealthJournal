@@ -723,10 +723,16 @@ final class HealthKitService: ObservableObject {
             type: HKObjectType.quantityType(forIdentifier: identifier)!,
             unit: HKUnit(from: unit), aggregation: aggregation,
             format: { value in
-                let number = value.formatted(.number.precision(.fractionLength(digits)))
+                let displayValue = Self.displayValue(value, healthKitUnit: unit)
+                let number = displayValue.formatted(.number.precision(.fractionLength(digits)))
                 return suffix.isEmpty ? number : "\(number) \(suffix)"
             }
         )
+    }
+
+    nonisolated static func displayValue(_ value: Double, healthKitUnit: String) -> Double {
+        // HealthKit represents percentages as fractions from 0.0 through 1.0.
+        healthKitUnit == "%" ? value * 100 : value
     }
 
     private func fetchQuantity(
