@@ -203,6 +203,7 @@ struct AIAnalysisView: View {
     @Query private var reportMarkers: [PatientReportMarker]
 
     @AppStorage("aiLastAppointment") private var lastAppointmentTime = 0.0
+    @AppStorage("aiProcessingPreference") private var processingPreferenceRaw = AIProcessingPreference.automatic.rawValue
     @StateObject private var healthKit = HealthKitService()
     @State private var period = AIAnalysisPeriod.last30Days
     @State private var focus = AIAnalysisFocus.overall
@@ -224,7 +225,12 @@ struct AIAnalysisView: View {
             case .configure: configurationSections
             case .privacyPreview:
                 if let requestDraft {
-                    AIPrivacyPreviewView(request: requestDraft, isContinuing: isContinuing, onContinue: analyze)
+                    AIPrivacyPreviewView(
+                        request: requestDraft,
+                        isContinuing: isContinuing,
+                        analysisLevel: processingPreference.analysisLevel,
+                        onContinue: analyze
+                    )
                 }
             case .result: resultSections
             }
@@ -264,6 +270,19 @@ struct AIAnalysisView: View {
             Picker("Focus", selection: $focus) {
                 ForEach(AIAnalysisFocus.allCases) { Text($0.label).tag($0) }
             }
+        }
+        Section {
+            Picker("Processing", selection: $processingPreferenceRaw) {
+                ForEach(AIProcessingPreference.allCases) { preference in
+                    Text(preference.label).tag(preference.rawValue)
+                }
+            }
+        } header: {
+            Text("Processing")
+        } footer: {
+            Text(processingPreference == .localOnly
+                 ? "Local Only uses the app's built-in journal analysis and does not use Apple Intelligence or a cloud service."
+                 : "Automatic chooses the most private available option that fits the request and never silently uses ChatGPT.")
         }
         Section {
             Button("Review Information to Share") { preparePreview() }
@@ -335,6 +354,10 @@ struct AIAnalysisView: View {
         Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
     }
 
+    private var processingPreference: AIProcessingPreference {
+        AIProcessingPreference(rawValue: processingPreferenceRaw) ?? .automatic
+    }
+
     private func preparePreview() {
         let payload = AIAnalysisSummaryBuilder.payload(report: report, focus: focus, periodLabel: periodLabel)
         requestDraft = AIRequestBuilder.aggregateAnalysis(payload: payload)
@@ -347,7 +370,9 @@ struct AIAnalysisView: View {
         let approved = AIRequestApproval.approve(requestDraft, for: reviewedRoute)
         Task {
             do {
-                let response = try await RoutedAIService().respond(to: approved)
+                let response = try await RoutedAIService(
+                    analysisLevel: processingPreference.analysisLevel
+                ).respond(to: approved)
                 resultText = response.analysisText ?? "No analysis was returned."
                 resultTier = response.tier
                 resultPresentation = response.presentation

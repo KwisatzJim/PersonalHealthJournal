@@ -393,6 +393,50 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(decision.tier, .journalOnly)
     }
 
+    func testAIRouterPrefersPCCForCorrelationQuestionWhenAvailable() throws {
+        let draft = AIRequestBuilder.askAboutData(payload: AIAnalysisPayload(
+            period: "Test",
+            focus: "Overall",
+            question: "Are headaches more common after poor sleep?",
+            aggregates: []
+        ))
+        let approved = AIRequestApproval.approve(draft)
+
+        XCTAssertEqual(AIModelRouter.requestComplexity(for: draft), .multiStep)
+        XCTAssertEqual(try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: true,
+                privateCloudCompute: true,
+                chatGPT: false,
+                network: true
+            )
+        ).tier, .privateCloudCompute)
+    }
+
+    func testComplexQuestionUsesOnDeviceModelWhenPCCIsUnavailable() throws {
+        let draft = AIRequestBuilder.askAboutData(payload: AIAnalysisPayload(
+            period: "Test",
+            focus: "Overall",
+            question: "Is fatigue related to poor sleep?",
+            aggregates: []
+        ))
+        let approved = AIRequestApproval.approve(draft)
+
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: true,
+                privateCloudCompute: false,
+                chatGPT: true,
+                network: true
+            )
+        )
+
+        XCTAssertEqual(decision.tier, .onDeviceApple)
+        XCTAssertTrue(decision.reason.contains("Private Cloud Compute is unavailable"))
+    }
+
     func testAIRouterRequiresExplicitAvailableChatGPT() throws {
         let draft = AIRequestBuilder.askAboutData(
             payload: AIAnalysisPayload(period: "Test", focus: "Overall", question: "Analyze deeply", aggregates: [])
@@ -616,6 +660,34 @@ final class StatisticsEngineTests: XCTestCase {
 
         XCTAssertEqual(decision?.tier, .onDeviceApple)
         XCTAssertTrue(decision?.reason.contains("on-device") == true)
+    }
+
+    func testLocalOnlyPreferenceOverridesAvailableProvidersInPreviewAndExecution() throws {
+        let draft = AIRequestBuilder.aggregateAnalysis(payload: AIAnalysisPayload(
+            period: "Last 30 Days", focus: "Overall", aggregates: []
+        ))
+        let availability = AIProviderAvailability(
+            onDeviceApple: true,
+            privateCloudCompute: true,
+            chatGPT: true,
+            network: true
+        )
+
+        let preview = AIRequestRoutingPreview.decision(
+            for: draft,
+            availability: availability,
+            analysisLevel: .localOnly
+        )
+        let approved = AIRequestApproval.approve(draft, for: preview!)
+        let execution = try AIModelRouter.selectTier(
+            for: approved,
+            availability: availability,
+            analysisLevel: .localOnly
+        )
+
+        XCTAssertEqual(preview?.tier, .journalOnly)
+        XCTAssertEqual(execution.tier, .journalOnly)
+        XCTAssertTrue(execution.reason.contains("Local Only"))
     }
 
     func testAIRouterRejectsProviderChangeAfterReview() throws {

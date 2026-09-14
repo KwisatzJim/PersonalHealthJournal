@@ -263,6 +263,7 @@ struct AskAboutMyDataView: View {
     @Query private var reportMarkers: [PatientReportMarker]
 
     @StateObject private var healthKit = HealthKitService()
+    @AppStorage("aiProcessingPreference") private var processingPreferenceRaw = AIProcessingPreference.automatic.rawValue
     @State private var question = ""
     @State private var selectedDatasets = Set<AIQuestionDataset>()
     @State private var healthSnapshot: HealthKitSnapshot?
@@ -282,7 +283,12 @@ struct AskAboutMyDataView: View {
             case .question: questionSections
             case .privacyPreview:
                 if let requestDraft {
-                    AIPrivacyPreviewView(request: requestDraft, isContinuing: isContinuing, onContinue: answer)
+                    AIPrivacyPreviewView(
+                        request: requestDraft,
+                        isContinuing: isContinuing,
+                        analysisLevel: processingPreference.analysisLevel,
+                        onContinue: answer
+                    )
                 }
             case .result: resultSections
             }
@@ -327,6 +333,19 @@ struct AskAboutMyDataView: View {
                 Button(example) { question = example }
                     .foregroundStyle(.primary)
             }
+        }
+        Section {
+            Picker("Processing", selection: $processingPreferenceRaw) {
+                ForEach(AIProcessingPreference.allCases) { preference in
+                    Text(preference.label).tag(preference.rawValue)
+                }
+            }
+        } header: {
+            Text("Processing")
+        } footer: {
+            Text(processingPreference == .localOnly
+                 ? "Local Only uses the app's built-in journal analysis and does not use Apple Intelligence or a cloud service."
+                 : "Automatic chooses the most private available option that fits the request and never silently uses ChatGPT.")
         }
         Section {
             Button("Determine Relevant Data") { preparePreview() }
@@ -390,6 +409,10 @@ struct AskAboutMyDataView: View {
     }
     private var showingError: Binding<Bool> {
         Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
+    }
+
+    private var processingPreference: AIProcessingPreference {
+        AIProcessingPreference(rawValue: processingPreferenceRaw) ?? .automatic
     }
 
     private func preparePreview() {
@@ -480,7 +503,9 @@ struct AskAboutMyDataView: View {
         let approved = AIRequestApproval.approve(requestDraft, for: reviewedRoute)
         Task {
             do {
-                let response = try await RoutedAIService().respond(to: approved)
+                let response = try await RoutedAIService(
+                    analysisLevel: processingPreference.analysisLevel
+                ).respond(to: approved)
                 resultText = response.analysisText ?? "No answer was returned."
                 resultTier = response.tier
                 resultPresentation = response.presentation

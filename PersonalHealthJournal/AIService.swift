@@ -24,8 +24,30 @@ enum AITier: String, Codable, Equatable, Hashable {
 enum AIAnalysisLevel: Equatable {
     /// Keeps data in the app or Apple's model environment. It never silently selects ChatGPT.
     case automatic
-    case appleOnly
+    /// Keeps the request inside the app, even when Apple Intelligence is available.
+    case localOnly
     case deeperChatGPT
+}
+
+enum AIProcessingPreference: String, CaseIterable, Identifiable {
+    case automatic
+    case localOnly
+
+    var id: Self { self }
+
+    var label: String {
+        switch self {
+        case .automatic: "Automatic"
+        case .localOnly: "Local Only"
+        }
+    }
+
+    var analysisLevel: AIAnalysisLevel {
+        switch self {
+        case .automatic: .automatic
+        case .localOnly: .localOnly
+        }
+    }
 }
 
 struct AIProviderAvailability: Equatable {
@@ -95,6 +117,11 @@ struct AIRoutingDecision: Equatable {
     let reason: String
 }
 
+enum AIRequestComplexity: Equatable {
+    case focused
+    case multiStep
+}
+
 /// Intentionally contains no request text, dates, values, or generated output.
 struct AIRoutingDiagnosticRecord: Equatable {
     let tier: AITier
@@ -146,6 +173,13 @@ enum AIModelRouter {
         availability: AIProviderAvailability,
         analysisLevel: AIAnalysisLevel
     ) throws -> AIRoutingDecision {
+        if analysisLevel == .localOnly {
+            return AIRoutingDecision(
+                tier: .journalOnly,
+                reason: "You selected Local Only, so this request will be processed inside the app."
+            )
+        }
+
         if analysisLevel == .deeperChatGPT {
             guard availability.chatGPT, availability.network else {
                 throw AIServiceError.requestedProviderUnavailable
@@ -174,8 +208,21 @@ enum AIModelRouter {
         let estimatedInputTokens = estimateInputTokens(in: request.draft.privacyPreview)
         let exceedsOnDevicePolicy = aggregateCount > practicalOnDeviceAggregateLimit
             || estimatedInputTokens > practicalOnDeviceInputTokenLimit
+        let complexity = requestComplexity(for: request.draft)
+
+        if complexity == .multiStep,
+           availability.privateCloudCompute,
+           availability.network {
+            return AIRoutingDecision(
+                tier: .privateCloudCompute,
+                reason: "This multi-step analysis can use Apple Private Cloud Compute without crossing into a third-party provider."
+            )
+        }
         if !exceedsOnDevicePolicy, availability.onDeviceApple {
-            return AIRoutingDecision(tier: .onDeviceApple, reason: "The request fits the practical on-device context limit.")
+            let reason = complexity == .multiStep
+                ? "Apple Private Cloud Compute is unavailable, but this request fits the practical on-device context limit."
+                : "The request fits the practical on-device context limit."
+            return AIRoutingDecision(tier: .onDeviceApple, reason: reason)
         }
         if availability.privateCloudCompute, availability.network {
             return AIRoutingDecision(tier: .privateCloudCompute, reason: "The request is too large for the on-device policy.")
@@ -203,6 +250,24 @@ enum AIModelRouter {
             || normalized.contains("which day")
             || normalized.contains("what day")
             || normalized.contains("what date")
+    }
+
+    static func requestComplexity(for draft: AIRequestDraft) -> AIRequestComplexity {
+        if draft.purpose == .reportNarrative {
+            return .multiStep
+        }
+
+        guard draft.purpose == .askAboutData,
+              let question = draft.analysis?.question?.lowercased() else {
+            return .focused
+        }
+        let relationshipPhrases = [
+            " after ", " before ", "affect", "cause", "connection",
+            "correlat", "relationship", "related to", "seem to"
+        ]
+        return relationshipPhrases.contains(where: question.contains)
+            ? .multiStep
+            : .focused
     }
 
     /// A deliberately conservative local estimate used only for routing. The

@@ -6,9 +6,9 @@ The journal database remains the authoritative source. AI features analyze only 
 
 ## Current development status
 
-The original implementation is complete through Phase 46. Phase 47, the AI Architecture Refactor, is in progress.
+Implementation is complete through Phase 48. Phase 49, Password Manager AutoFill, is next.
 
-Implemented Phase 47 milestones:
+Completed Phase 47 — AI Architecture Refactor:
 
 - Central model-routing service with local, on-device Apple, Apple Private Cloud Compute, and ChatGPT tiers.
 - On-device Apple Foundation Models support on eligible iOS 26 devices.
@@ -27,6 +27,16 @@ Implemented Phase 47 milestones:
 - Exact-date questions with no retrieved evidence say so directly and do not display unrelated aggregates as matching events.
 - Exact-date questions about named catalog symptoms require positive text evidence or a structured symptom record above severity zero.
 - Settings includes an AI Provider Availability screen with tier, eligibility, configuration, and network status.
+- Analyze My Data and Ask About My Data share an Automatic or Local Only processing preference, enforced during both review and execution.
+- Automatic routing distinguishes focused requests from multi-step correlation analysis, preferring PCC for the latter only when PCC is available.
+
+Completed Phase 48 — AI Analysis Readability Redesign:
+
+- Analysis and question responses use structured Summary, Key Findings, Possible Patterns, Data Used, and Limitations sections when applicable.
+- Supporting details use progressive disclosure so the most important information remains easy to scan.
+- Exact-date answers place relevant dates in the summary and omit unrelated records from Key Findings.
+- Questions, observed records, model interpretation, provider information, and medical limitations are visually separated.
+- The privacy preview's Exact Request Payload is readable, selectable, and collapsed by default.
 
 Private Cloud Compute is not enabled in the current Xcode 26/iOS 26 build. Apple now documents `PrivateCloudComputeLanguageModel` as an iOS 27-or-later beta that requires an Apple-approved managed entitlement. Requesting that entitlement requires the Account Holder of a paid Apple Developer Program membership; a free Personal Team account is not sufficient under the current process. ChatGPT is not enabled in this checkout. A production ChatGPT integration must use a secure server boundary and must never embed a normal OpenAI API key in the iPhone app.
 

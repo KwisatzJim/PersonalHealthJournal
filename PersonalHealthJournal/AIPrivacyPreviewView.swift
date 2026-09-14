@@ -10,12 +10,16 @@ struct AIPrivacyPreviewView: View {
     init(
         request: AIRequestDraft,
         isContinuing: Bool,
+        analysisLevel: AIAnalysisLevel = .automatic,
         onContinue: @escaping (AIRoutingDecision) -> Void
     ) {
         self.request = request
         self.isContinuing = isContinuing
         self.onContinue = onContinue
-        _plannedRoute = State(initialValue: AIRequestRoutingPreview.decision(for: request))
+        _plannedRoute = State(initialValue: AIRequestRoutingPreview.decision(
+            for: request,
+            analysisLevel: analysisLevel
+        ))
     }
 
     var body: some View {
