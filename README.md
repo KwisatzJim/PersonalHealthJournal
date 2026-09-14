@@ -11,9 +11,19 @@ The journal database remains the authoritative source. AI features analyze only 
 
 ## Current development status
 
-Implementation is complete through Phase 50. Phase 51, Migration and Regression Review, is in progress.
+Implementation is complete through Phase 51.
 
-Phase 51 is in progress. Stored-data review confirms that Phases 47–50 did not change the SwiftData schema or introduce a migration. Automated coverage verifies migration from the original V1 store and reopening a current V7 on-disk store containing every record type while preserving relationship identifiers. Journal creation, editing, and deletion now share a tested persistence path; deleting a journal event is also verified not to remove unrelated symptom data. The HealthKit regression review confirms that the built app retains its HealthKit capability and read/write privacy descriptions; automated tests cover strict symptom and mood mappings, denied and partially granted read access, report-range filtering, and preservation of approved health aggregates during AI fallback. AI Analysis regression review confirms focused aggregate selection, mandatory request review, visible provider planning, stable routing after approval, local-only operation, private diagnostics, medical guardrails, and structured readable results. Summary and Key Findings remain separate, while Data Used, Limitations, and Exact Request Payload remain collapsible. Ask About My Data regression coverage verifies local dataset selection, bounded relevant-excerpt retrieval, word-finding synonyms, exclusion of unrelated entries, positive-evidence requirements for named symptoms, and exact-date answers. An unrecorded symptom question such as "On what date did I have numbness?" is specifically required to return no dates or unrelated findings. Settings and credential review confirms there is no stored AI credential in this checkout. The backup password remains temporary view state, supports system password AutoFill, and is never persisted by the app. Tests verify the minimum password requirement, encrypted round-trip, incorrect-password and tamper rejection, failed-write cleanup, and privacy-lock success and cancellation behavior. Offline regression review confirms app initialization has no network dependency and the current development build cold-launches successfully in the iOS Simulator. Deterministic no-network routing tests verify oversized requests execute through local journal analysis without invoking configured PCC or ChatGPT adapters and clearly explain that network connectivity is unavailable. Xcode 27 and iOS 27 compatibility review confirms a successful SDK build, cold launch on an iOS 27 iPhone 18 Pro Simulator, and 77 passing tests with no failures. Apple Intelligence-unavailable routing is verified to explain the condition and preserve local analysis without cloud transfer. Physical-device acceptance on iOS 27 confirmed that Analyze My Data selected On-device Apple Intelligence and produced an accurate, readable Summary and Key Findings presentation.
+Completed Phase 51 — Migration and Regression Review:
+
+- Confirmed Phases 47–50 require no SwiftData schema change or destructive migration.
+- Verified migration from the original V1 store and reopening a populated current V7 store without losing record or relationship identifiers.
+- Journal creation, editing, and deletion share a tested persistence path; deleting an event preserves unrelated symptom data.
+- Revalidated HealthKit permissions, mappings, reports, AI boundaries, and the built app's HealthKit capability and privacy descriptions.
+- Corrected HealthKit percentage display for Blood Oxygen, Walking Asymmetry, and Double Support Time; physical-device testing confirmed the values.
+- Revalidated AI Analysis, Ask About My Data, exact-date evidence filtering, structured presentation, secure backup behavior, Bitwarden AutoFill, offline operation, and Apple Intelligence-unavailable fallback.
+- Confirmed Xcode 27 SDK compatibility and a successful cold launch on an iOS 27 iPhone 18 Pro Simulator.
+- Physical-device testing on iOS 27 confirmed On-device Apple Intelligence produces an accurate, readable analysis.
+- Final iOS 27 regression suite: 78 tests, 0 failures.
 
 Completed Phase 50 — AI Routing, Privacy, and Failure Testing:
 
