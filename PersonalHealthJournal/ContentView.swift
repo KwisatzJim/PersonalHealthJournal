@@ -101,6 +101,12 @@ private struct SettingsView: View {
                 }
             }
 
+            Section("AI & Privacy") {
+                NavigationLink("AI Provider Availability") {
+                    AIProviderAvailabilityView()
+                }
+            }
+
             Section("Backup") {
                 NavigationLink("Back Up and Restore") {
                     BackupView()
@@ -226,6 +232,84 @@ private struct SettingsView: View {
             saveOverallMood = false
             permissionMessage = "State of Mind write access was not granted. The setting remains off, and Overall Mood will continue to save locally."
         }
+    }
+}
+
+private struct AIProviderAvailabilityView: View {
+    @State private var availability = AIProviderAvailability.current
+
+    var body: some View {
+        List {
+            Section {
+                providerRow(
+                    title: "Local Journal Analysis",
+                    isAvailable: true,
+                    detail: "Always available. Processing stays inside the app."
+                )
+                providerRow(
+                    title: "On-device Apple Intelligence",
+                    isAvailable: availability.onDeviceApple,
+                    detail: availability.onDeviceAppleExplanation
+                        ?? "Available for requests that fit the on-device context."
+                )
+                providerRow(
+                    title: "Apple Private Cloud Compute",
+                    isAvailable: availability.privateCloudCompute,
+                    detail: availability.privateCloudComputeExplanation
+                        ?? "Available for larger Apple Intelligence requests."
+                )
+                providerRow(
+                    title: "ChatGPT",
+                    isAvailable: availability.chatGPT,
+                    detail: availability.chatGPT
+                        ? "Configured, but used only after a separate review and approval."
+                        : "Not configured in this version of the app."
+                )
+            } header: {
+                Text("Processing Tiers")
+            } footer: {
+                Text("Automatic processing prefers local and Apple options. It never sends information to ChatGPT because another provider failed.")
+            }
+
+            Section("Connectivity") {
+                Label {
+                    LabeledContent("Network", value: availability.network ? "Connected" : "Offline")
+                } icon: {
+                    Image(systemName: availability.network ? "wifi" : "wifi.slash")
+                        .foregroundStyle(availability.network ? .green : .secondary)
+                }
+            }
+        }
+        .navigationTitle("AI Availability")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refreshAfterMonitorStarts() }
+        .refreshable { availability = .current }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    availability = .current
+                }
+            }
+        }
+    }
+
+    private func providerRow(title: String, isAvailable: Bool, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(title, systemImage: isAvailable ? "checkmark.circle.fill" : "xmark.circle")
+                .foregroundStyle(.primary, isAvailable ? .green : .secondary)
+            Text(isAvailable ? "Available" : "Unavailable")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isAvailable ? .green : .secondary)
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private func refreshAfterMonitorStarts() async {
+        try? await Task.sleep(for: .milliseconds(300))
+        availability = .current
     }
 }
 
