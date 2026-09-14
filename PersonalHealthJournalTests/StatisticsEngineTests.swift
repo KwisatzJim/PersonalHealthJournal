@@ -889,6 +889,40 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(decision.reason.contains("No network connection"))
     }
 
+    func testOfflineRequestExecutesLocallyWithoutInvokingCloudProviders() async throws {
+        let aggregates = (0...AIModelRouter.practicalOnDeviceAggregateLimit).map { index in
+            AIAggregateValue(
+                section: "Mood and mental state",
+                label: "Recorded Value \(index)",
+                value: "3.5 average",
+                sampleSize: 12,
+                source: "User-entered aggregate"
+            )
+        }
+        let draft = AIRequestBuilder.aggregateAnalysis(payload: AIAnalysisPayload(
+            period: "Last 30 Days",
+            focus: "Overall",
+            aggregates: aggregates
+        ))
+        let service = RoutedAIService(
+            availability: AIProviderAvailability(
+                onDeviceApple: false,
+                privateCloudCompute: true,
+                chatGPT: true,
+                network: false
+            ),
+            privateCloudAdapter: UnexpectedInvocationAIProviderAdapter(tier: .privateCloudCompute),
+            chatGPTAdapter: UnexpectedInvocationAIProviderAdapter(tier: .chatGPT)
+        )
+
+        let response = try await service.respond(to: AIRequestApproval.approve(draft))
+
+        XCTAssertEqual(response.tier, .journalOnly)
+        XCTAssertEqual(response.requestID, draft.id)
+        XCTAssertEqual(response.presentation?.keyFindings.count, 8)
+        XCTAssertTrue(response.providerNote?.contains("No network connection") == true)
+    }
+
     func testAIRoutingPreviewNamesProviderBeforeApproval() throws {
         let draft = AIRequestBuilder.aggregateAnalysis(payload: AIAnalysisPayload(
             period: "Last 30 Days", focus: "Overall", aggregates: []
@@ -1215,6 +1249,58 @@ final class StatisticsEngineTests: XCTestCase {
         )
 
         XCTAssertEqual(records, [matching])
+    }
+
+    func testUnrecordedNamedSymptomQuestionReturnsNoDatesOrUnrelatedFindings() async throws {
+        let question = "On what date did I have numbness?"
+        let records = [
+            SemanticJournalRecord(
+                id: UUID(), date: date(year: 2026, month: 9, day: 2),
+                category: "Daily Check-In", text: "I had no numbness today."
+            ),
+            SemanticJournalRecord(
+                id: UUID(), date: date(year: 2026, month: 9, day: 3),
+                category: "Daily Check-In", text: "I felt tired after lunch."
+            )
+        ]
+        let supportedRecords = LocalSemanticJournalRetriever.recordsSupportingNamedSymptoms(
+            question: question,
+            symptomNames: ["Numbness / Tingling", "Fatigue"],
+            records: records
+        )
+        let excerpts = LocalSemanticJournalRetriever.retrieve(
+            question: question,
+            records: supportedRecords,
+            distance: { _, _ in 0.1 }
+        )
+        let payload = AIAnalysisPayload(
+            period: "Last 30 Days",
+            focus: "Physical Symptoms",
+            question: question,
+            aggregates: [AIAggregateValue(
+                section: "Data coverage",
+                label: "Daily Check-Ins",
+                value: "6 of 30 days",
+                sampleSize: 6,
+                source: "User-entered aggregate"
+            )],
+            relevantJournalExcerpts: excerpts
+        )
+
+        let response = try await LocalAggregateAnalysisAIService().respond(
+            to: AIRequestApproval.approve(AIRequestBuilder.askAboutData(payload: payload))
+        )
+
+        XCTAssertTrue(supportedRecords.isEmpty)
+        XCTAssertTrue(excerpts.isEmpty)
+        XCTAssertEqual(
+            response.presentation?.summary,
+            "No matching dated journal or symptom records were found for this question in Last 30 Days."
+        )
+        XCTAssertEqual(response.presentation?.keyFindings, [])
+        XCTAssertFalse(response.analysisText?.contains("Sep 2") == true)
+        XCTAssertFalse(response.analysisText?.contains("Sep 3") == true)
+        XCTAssertFalse(response.analysisText?.contains("Daily Check-Ins") == true)
     }
 
     func testExactDateAnswerPlacesDatesInSummaryWithoutExcerptFindings() async throws {
@@ -1720,6 +1806,17 @@ final class StatisticsEngineTests: XCTestCase {
             checkIns: [], symptomDefinitions: [], observations: [], episodes: [], changes: [],
             medications: [], dosePeriods: [], medicationEvents: [], journalEvents: [], reportMarkers: []
         )
+
+        XCTAssertThrowsError(try BackupService.encryptedData(for: backup, password: "short")) { error in
+            guard case BackupError.passwordRequired = error else {
+                return XCTFail("A short backup password must produce the specific password requirement error.")
+            }
+            XCTAssertEqual(
+                error.localizedDescription,
+                "Enter a backup password with at least 8 characters."
+            )
+        }
+
         let encrypted = try BackupService.encryptedData(for: backup, password: "correct-password")
 
         XCTAssertThrowsError(try BackupService.decryptAndValidate(encrypted, password: "wrong-password"))
@@ -1843,6 +1940,173 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(migrated.count, 1)
         XCTAssertEqual(migrated.first?.id, recordID)
         XCTAssertEqual(migrated.first?.notes, "Preserve through migration")
+    }
+
+    @MainActor
+    func testCurrentOnDiskStoreReopensWithEveryRecordTypeAndRelationshipID() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PHJ-Reopen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storeURL = directory.appendingPathComponent("journal.store")
+        let schema = Schema(versionedSchema: HealthJournalSchemaV7.self)
+        let checkInID = UUID()
+        let symptomID = UUID()
+        let episodeID = UUID()
+        let medicationID = UUID()
+
+        do {
+            let configuration = ModelConfiguration("ReopenTest", schema: schema, url: storeURL)
+            let container = try ModelContainer(
+                for: schema,
+                migrationPlan: HealthJournalMigrationPlan.self,
+                configurations: configuration
+            )
+            let context = container.mainContext
+
+            let checkIn = DailyCheckIn(entryDate: .now, notes: "Readable check-in")
+            checkIn.id = checkInID
+            let symptom = SymptomDefinition(
+                name: "Readable Symptom", category: "Test", isBuiltIn: false, sortOrder: 0
+            )
+            symptom.id = symptomID
+            let observation = DailySymptomObservation(
+                checkInID: checkInID, symptomDefinitionID: symptomID, severity: 2
+            )
+            let episode = SymptomEpisode(
+                symptomDefinitionID: symptomID, startDate: .now, notes: "Readable episode"
+            )
+            episode.id = episodeID
+            let change = SymptomChange(episodeID: episodeID, timestamp: .now, severity: 3)
+            let medication = Medication(name: "Readable Medication")
+            medication.id = medicationID
+            let dose = MedicationDosePeriod(
+                medicationID: medicationID,
+                doseText: "10 mg",
+                frequencyText: "Daily",
+                startDate: .now
+            )
+            let medicationEvent = MedicationEvent(
+                medicationID: medicationID,
+                eventType: "doseChanged",
+                timestamp: .now,
+                notes: "Readable medication event"
+            )
+            let journalEvent = JournalEvent(
+                timestamp: .now,
+                category: "other",
+                notes: "Readable journal event"
+            )
+            let marker = PatientReportMarker(recordType: "dailyCheckIn", recordID: checkInID)
+
+            context.insert(checkIn)
+            context.insert(symptom)
+            context.insert(observation)
+            context.insert(episode)
+            context.insert(change)
+            context.insert(medication)
+            context.insert(dose)
+            context.insert(medicationEvent)
+            context.insert(journalEvent)
+            context.insert(marker)
+            try context.save()
+        }
+
+        let reopenedConfiguration = ModelConfiguration("ReopenTest", schema: schema, url: storeURL)
+        let reopenedContainer = try ModelContainer(
+            for: schema,
+            migrationPlan: HealthJournalMigrationPlan.self,
+            configurations: reopenedConfiguration
+        )
+        let reopened = reopenedContainer.mainContext
+
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<DailyCheckIn>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<SymptomDefinition>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<DailySymptomObservation>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<SymptomEpisode>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<SymptomChange>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<Medication>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<MedicationDosePeriod>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<MedicationEvent>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<JournalEvent>()), 1)
+        XCTAssertEqual(try reopened.fetchCount(FetchDescriptor<PatientReportMarker>()), 1)
+        XCTAssertEqual(
+            try reopened.fetch(FetchDescriptor<DailySymptomObservation>()).first?.checkInID,
+            checkInID
+        )
+        XCTAssertEqual(
+            try reopened.fetch(FetchDescriptor<SymptomChange>()).first?.episodeID,
+            episodeID
+        )
+        XCTAssertEqual(
+            try reopened.fetch(FetchDescriptor<MedicationDosePeriod>()).first?.medicationID,
+            medicationID
+        )
+    }
+
+    @MainActor
+    func testJournalEventCreateEditAndDeletePreservesSymptomData() throws {
+        let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        let container = try ModelContainer(
+            for: JournalEvent.self, SymptomDefinition.self,
+            configurations: configuration
+        )
+        let context = container.mainContext
+        let symptom = SymptomDefinition(
+            name: "Word-Finding Difficulty",
+            category: "Cognitive",
+            isBuiltIn: false,
+            sortOrder: 0
+        )
+        context.insert(symptom)
+
+        let originalDate = date(year: 2026, month: 8, day: 30)
+        let event = JournalEventPersistence.create(
+            in: context,
+            timestamp: originalDate,
+            category: .work,
+            impact: 2,
+            notes: "Difficulty thinking of the right words",
+            patientMarkedForReport: false
+        )
+        try context.save()
+
+        var savedEvents = try context.fetch(FetchDescriptor<JournalEvent>())
+        XCTAssertEqual(savedEvents.count, 1)
+        XCTAssertEqual(savedEvents.first?.id, event.id)
+        XCTAssertEqual(savedEvents.first?.notes, "Difficulty thinking of the right words")
+
+        let editedDate = date(year: 2026, month: 9, day: 3)
+        let modifiedAt = date(year: 2026, month: 9, day: 4)
+        JournalEventPersistence.update(
+            event,
+            timestamp: editedDate,
+            category: .medical,
+            impact: 3,
+            notes: "Updated journal details",
+            patientMarkedForReport: true,
+            modifiedAt: modifiedAt
+        )
+        try context.save()
+
+        savedEvents = try context.fetch(FetchDescriptor<JournalEvent>())
+        let edited = try XCTUnwrap(savedEvents.first)
+        XCTAssertEqual(edited.id, event.id)
+        XCTAssertEqual(edited.timestamp, editedDate)
+        XCTAssertEqual(edited.category, JournalEventCategory.medical.rawValue)
+        XCTAssertEqual(edited.impact, 3)
+        XCTAssertEqual(edited.notes, "Updated journal details")
+        XCTAssertTrue(edited.patientMarkedForReport)
+        XCTAssertEqual(edited.modifiedAt, modifiedAt)
+
+        JournalEventPersistence.delete(event, from: context)
+        try context.save()
+
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<JournalEvent>()), 0)
+        let savedSymptoms = try context.fetch(FetchDescriptor<SymptomDefinition>())
+        XCTAssertEqual(savedSymptoms.count, 1)
+        XCTAssertEqual(savedSymptoms.first?.id, symptom.id)
+        XCTAssertEqual(savedSymptoms.first?.name, "Word-Finding Difficulty")
     }
 
     @MainActor

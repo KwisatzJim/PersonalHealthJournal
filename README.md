@@ -11,7 +11,9 @@ The journal database remains the authoritative source. AI features analyze only 
 
 ## Current development status
 
-Implementation is complete through Phase 50. Phase 51, Migration and Regression Review, is next.
+Implementation is complete through Phase 50. Phase 51, Migration and Regression Review, is in progress.
+
+Phase 51 is in progress. Stored-data review confirms that Phases 47–50 did not change the SwiftData schema or introduce a migration. Automated coverage verifies migration from the original V1 store and reopening a current V7 on-disk store containing every record type while preserving relationship identifiers. Journal creation, editing, and deletion now share a tested persistence path; deleting a journal event is also verified not to remove unrelated symptom data. The HealthKit regression review confirms that the built app retains its HealthKit capability and read/write privacy descriptions; automated tests cover strict symptom and mood mappings, denied and partially granted read access, report-range filtering, and preservation of approved health aggregates during AI fallback. AI Analysis regression review confirms focused aggregate selection, mandatory request review, visible provider planning, stable routing after approval, local-only operation, private diagnostics, medical guardrails, and structured readable results. Summary and Key Findings remain separate, while Data Used, Limitations, and Exact Request Payload remain collapsible. Ask About My Data regression coverage verifies local dataset selection, bounded relevant-excerpt retrieval, word-finding synonyms, exclusion of unrelated entries, positive-evidence requirements for named symptoms, and exact-date answers. An unrecorded symptom question such as "On what date did I have numbness?" is specifically required to return no dates or unrelated findings. Settings and credential review confirms there is no stored AI credential in this checkout. The backup password remains temporary view state, supports system password AutoFill, and is never persisted by the app. Tests verify the minimum password requirement, encrypted round-trip, incorrect-password and tamper rejection, failed-write cleanup, and privacy-lock success and cancellation behavior. Offline regression review confirms app initialization has no network dependency and the current development build cold-launches successfully in the iOS Simulator. Deterministic no-network routing tests verify oversized requests execute through local journal analysis without invoking configured PCC or ChatGPT adapters and clearly explain that network connectivity is unavailable. Xcode 27 and iOS 27 compatibility review confirms a successful SDK build, cold launch on an iOS 27 iPhone 18 Pro Simulator, and 77 passing tests with no failures. Apple Intelligence-unavailable routing is verified to explain the condition and preserve local analysis without cloud transfer. Representative on-device prompt quality remains a physical-device acceptance check because iOS 27 updates the underlying Apple model.
 
 Completed Phase 50 — AI Routing, Privacy, and Failure Testing:
 
@@ -60,7 +62,7 @@ Completed Phase 49 — Password Manager AutoFill:
 - The password remains only in temporary view state and is not saved by the app; Phase 49 does not weaken or replace the existing backup security design.
 - Device acceptance testing with Bitwarden confirmed that the iOS “AutoFill Password” route fills the backup password directly without Copy → Paste.
 
-Private Cloud Compute is not enabled in the current Xcode 26/iOS 26 build. Apple now documents `PrivateCloudComputeLanguageModel` as an iOS 27-or-later beta that requires an Apple-approved managed entitlement. Requesting that entitlement requires the Account Holder of a paid Apple Developer Program membership; a free Personal Team account is not sufficient under the current process. ChatGPT is not enabled in this checkout. A production ChatGPT integration must use a secure server boundary and must never embed a normal OpenAI API key in the iPhone app.
+Private Cloud Compute is not enabled. Xcode 27 includes `PrivateCloudComputeLanguageModel`, but PHJ does not yet have a production PCC adapter or Apple's required managed entitlement. Requesting that entitlement requires the Account Holder of a paid Apple Developer Program membership; a free Personal Team account is not sufficient under the current process. ChatGPT is not enabled in this checkout. A production ChatGPT integration must use a secure server boundary and must never embed a normal OpenAI API key in the iPhone app.
 
 ## Privacy and AI behavior
 
@@ -83,10 +85,10 @@ Private Cloud Compute is not enabled in the current Xcode 26/iOS 26 build. Apple
 
 ## Requirements
 
-- macOS with Xcode 26 or later.
+- macOS with Xcode 27 or later for the current development environment. The app itself continues to target iOS 17 or later.
 - iOS 17 or later deployment target.
 - An iPhone or installed iOS Simulator runtime for running tests.
-- Eligible iOS 26 hardware with Apple Intelligence enabled for on-device Foundation Models.
+- Eligible iOS 26 or later hardware with Apple Intelligence enabled for on-device Foundation Models. Because Apple updates the underlying model with operating-system releases, recheck representative prompts after major iOS updates.
 
 No third-party package dependency or cloud account is currently required.
 

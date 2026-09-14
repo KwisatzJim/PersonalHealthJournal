@@ -293,7 +293,7 @@ struct HistoryView: View {
             reportMarker(recordType: "medicationEvent", recordID: event.id).map(modelContext.delete)
             modelContext.delete(event)
         case let .journalEvent(event):
-            modelContext.delete(event)
+            JournalEventPersistence.delete(event, from: modelContext)
         }
 
         do {

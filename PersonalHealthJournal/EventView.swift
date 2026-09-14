@@ -43,6 +43,55 @@ enum JournalEventCategory: String, CaseIterable, Identifiable {
     }
 }
 
+@MainActor
+enum JournalEventPersistence {
+    @discardableResult
+    static func create(
+        in context: ModelContext,
+        timestamp: Date,
+        category: JournalEventCategory,
+        impact: Int? = nil,
+        notes: String? = nil,
+        patientMarkedForReport: Bool = false
+    ) -> JournalEvent {
+        let event = JournalEvent(
+            timestamp: timestamp,
+            category: category.rawValue,
+            impact: impact,
+            notes: normalizedNotes(notes),
+            patientMarkedForReport: patientMarkedForReport
+        )
+        context.insert(event)
+        return event
+    }
+
+    static func update(
+        _ event: JournalEvent,
+        timestamp: Date,
+        category: JournalEventCategory,
+        impact: Int?,
+        notes: String?,
+        patientMarkedForReport: Bool,
+        modifiedAt: Date = .now
+    ) {
+        event.timestamp = timestamp
+        event.category = category.rawValue
+        event.impact = impact
+        event.notes = normalizedNotes(notes)
+        event.patientMarkedForReport = patientMarkedForReport
+        event.modifiedAt = modifiedAt
+    }
+
+    static func delete(_ event: JournalEvent, from context: ModelContext) {
+        context.delete(event)
+    }
+
+    private static func normalizedNotes(_ notes: String?) -> String? {
+        guard let notes, !notes.isEmpty else { return nil }
+        return notes
+    }
+}
+
 struct LogEventView: View {
     private struct QuickAction: Identifiable {
         let category: JournalEventCategory
@@ -164,12 +213,11 @@ struct LogEventView: View {
     }
 
     private func quickLog(_ action: QuickAction) {
-        modelContext.insert(
-            JournalEvent(
-                timestamp: .now,
-                category: action.category.rawValue,
-                impact: action.impact
-            )
+        JournalEventPersistence.create(
+            in: modelContext,
+            timestamp: .now,
+            category: action.category,
+            impact: action.impact
         )
 
         do {
@@ -269,20 +317,23 @@ struct JournalEventEditorView: View {
 
     private func save() {
         if let event {
-            event.timestamp = timestamp
-            event.category = category.rawValue
-            event.impact = impact
-            event.notes = notes.isEmpty ? nil : notes
-            event.patientMarkedForReport = patientMarkedForReport
-            event.modifiedAt = .now
-        } else {
-            modelContext.insert(JournalEvent(
+            JournalEventPersistence.update(
+                event,
                 timestamp: timestamp,
-                category: category.rawValue,
+                category: category,
                 impact: impact,
-                notes: notes.isEmpty ? nil : notes,
+                notes: notes,
                 patientMarkedForReport: patientMarkedForReport
-            ))
+            )
+        } else {
+            JournalEventPersistence.create(
+                in: modelContext,
+                timestamp: timestamp,
+                category: category,
+                impact: impact,
+                notes: notes,
+                patientMarkedForReport: patientMarkedForReport
+            )
         }
 
         do {

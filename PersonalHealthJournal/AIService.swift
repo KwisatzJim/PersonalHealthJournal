@@ -78,14 +78,15 @@ struct AIProviderAvailability: Equatable {
         let appleStatus = AppleFoundationModelAIService.currentStatus
         return AIProviderAvailability(
             onDeviceApple: appleStatus.isAvailable,
-            // Xcode 26.6 / iOS 26.5 has no public PrivateCloudComputeLanguageModel API.
+            // Xcode 27 includes PrivateCloudComputeLanguageModel, but this app does not have
+            // Apple's managed PCC entitlement or a production PCC adapter yet.
             privateCloudCompute: false,
             // This checkout has no ChatGPT client or credential store yet.
             chatGPT: false,
             network: AINetworkMonitor.shared.isConnected,
             onDeviceAppleExplanation: appleStatus.explanation,
-            // Apple's PCC model is a managed-entitlement beta beginning with iOS 27.
-            privateCloudComputeExplanation: "Apple Private Cloud Compute requires iOS 27 or later and an Apple-approved managed entitlement."
+            // Apple's PCC model remains a managed-entitlement beta beginning with iOS 27.
+            privateCloudComputeExplanation: "Apple Private Cloud Compute is not configured. It requires iOS 27 or later and an Apple-approved managed entitlement."
         )
     }
 }
