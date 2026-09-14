@@ -1,12 +1,26 @@
 # Personal Health Journal
 
+## Why this exists
+I had another concussion recently and have been having memory problems (in addition to other symptoms) that made it difficult to remember everything I should tell my doctors, Existing methods I was using like Notes weren't working very well in my condition. So I created this to provide everything I need in an easy to log fashion.
+
+## About the app
+
 Personal Health Journal is a local-first iPhone app for recording daily health information, symptoms, medications, notable events, and Apple Health summaries. It provides trends, clinician-oriented reports, encrypted backups, portable exports, and privacy-reviewed AI-assisted analysis.
 
 The journal database remains the authoritative source. AI features analyze only information assembled from the database and authorized Apple Health data; they do not replace or modify those records.
 
 ## Current development status
 
-Implementation is complete through Phase 48. Phase 49, Password Manager AutoFill, is next.
+Implementation is complete through Phase 50. Phase 51, Migration and Regression Review, is next.
+
+Completed Phase 50 — AI Routing, Privacy, and Failure Testing:
+
+- Provider-failure coverage includes PCC usage-limit fallback and ChatGPT request failure, with regression assertions that reviewed journal and Apple Health-derived payloads remain unchanged.
+- AI payload tests cover partially granted and denied HealthKit permission, ensuring only authorized summaries are used while local journal analysis continues.
+- Provider isolation tests reject adapters assigned to the wrong tier and responses carrying the wrong request identity or provider tier.
+- Large-history testing verifies that local retrieval reduces 1,000 journal records to a maximum of six relevant excerpts before routing and excludes all unrelated entries from the request.
+- Exact-date assertions respect the user's localized date format.
+- The complete suite passed on an iOS 26.5 iPhone 17 Pro simulator: 73 tests, 0 failures.
 
 Completed Phase 47 — AI Architecture Refactor:
 
@@ -37,6 +51,14 @@ Completed Phase 48 — AI Analysis Readability Redesign:
 - Exact-date answers place relevant dates in the summary and omit unrelated records from Key Findings.
 - Questions, observed records, model interpretation, provider information, and medical limitations are visually separated.
 - The privacy preview's Exact Request Payload is readable, selectable, and collapsed by default.
+
+Completed Phase 49 — Password Manager AutoFill:
+
+- The credential-like field is the temporary backup-encryption password under Settings → Back Up and Restore; this checkout has no ChatGPT API-key field.
+- It remains a native SwiftUI `SecureField` identified to iOS as an existing password using `.textContentType(.password)`.
+- Standard system input remains enabled, with capitalization and autocorrection disabled so they cannot alter a password.
+- The password remains only in temporary view state and is not saved by the app; Phase 49 does not weaken or replace the existing backup security design.
+- Device acceptance testing with Bitwarden confirmed that the iOS “AutoFill Password” route fills the backup password directly without Copy → Paste.
 
 Private Cloud Compute is not enabled in the current Xcode 26/iOS 26 build. Apple now documents `PrivateCloudComputeLanguageModel` as an iOS 27-or-later beta that requires an Apple-approved managed entitlement. Requesting that entitlement requires the Account Holder of a paid Apple Developer Program membership; a free Personal Team account is not sufficient under the current process. ChatGPT is not enabled in this checkout. A production ChatGPT integration must use a secure server boundary and must never embed a normal OpenAI API key in the iPhone app.
 

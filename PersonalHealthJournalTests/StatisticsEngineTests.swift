@@ -26,6 +26,43 @@ final class StatisticsEngineTests: XCTestCase {
         }
     }
 
+    private struct UsageLimitedAIProviderAdapter: AIProviderAdapter {
+        let tier: AITier
+
+        func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
+            throw AIServiceError.providerUsageLimitReached
+        }
+    }
+
+    private struct UnexpectedInvocationAIProviderAdapter: AIProviderAdapter {
+        let tier: AITier
+
+        func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
+            XCTFail("An adapter assigned to a different provider tier must never be invoked.")
+            return AIServiceResponse(
+                requestID: request.draft.id,
+                historicalProposals: [],
+                analysisText: "Unexpected response",
+                tier: tier
+            )
+        }
+    }
+
+    private struct MismatchedAIProviderResponseAdapter: AIProviderAdapter {
+        let tier: AITier
+        let responseRequestID: UUID
+        let responseTier: AITier
+
+        func respond(to request: ApprovedAIRequest) async throws -> AIServiceResponse {
+            AIServiceResponse(
+                requestID: responseRequestID,
+                historicalProposals: [],
+                analysisText: "Plausible but mismatched response",
+                tier: responseTier
+            )
+        }
+    }
+
     private struct TestBiometricAuthenticator: BiometricAuthenticating {
         let available: Bool
         let outcome: BiometricAuthenticationOutcome
@@ -239,6 +276,80 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(mood.aggregates.contains { $0.label == "Overall Mood" && $0.sampleSize == 2 })
         XCTAssertFalse(mood.aggregates.contains { $0.label == "Headache" || $0.label == "Average Sleep" })
         XCTAssertTrue(mood.aggregates.allSatisfy { !$0.value.contains("journal") })
+    }
+
+    func testAIAnalysisWithPartiallyGrantedHealthKitPermissionUsesOnlyAvailableSummary() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let source = ReportSourceData(
+            checkIns: [reportCheckIn(day: 5, mood: 3)],
+            symptoms: [],
+            events: []
+        )
+        // A snapshot containing only Sleep represents the user authorizing that
+        // category while leaving the app without access to the other categories.
+        let partiallyAuthorizedSnapshot = HealthKitSnapshot(
+            startDate: range.start,
+            endDate: range.end,
+            metrics: [HealthMetricSummary(
+                id: "sleep",
+                section: "Sleep",
+                label: "Time Asleep",
+                value: "7 hr"
+            )]
+        )
+        let report = ReportDataEngine.generate(
+            type: .complete,
+            dateRange: range,
+            source: source,
+            authorizedHealthKitSnapshot: partiallyAuthorizedSnapshot,
+            calendar: calendar
+        )
+
+        let payload = AIAnalysisSummaryBuilder.payload(
+            report: report,
+            focus: .overall,
+            periodLabel: "Test period"
+        )
+        let request = AIRequestBuilder.aggregateAnalysis(payload: payload)
+
+        XCTAssertTrue(payload.aggregates.contains {
+            $0.label == "Time Asleep" && $0.source == "Apple Health aggregate"
+        })
+        XCTAssertFalse(payload.aggregates.contains { $0.source.contains("raw") })
+        XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
+    }
+
+    func testAIAnalysisWithDeniedHealthKitPermissionStillUsesLocalJournalData() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let source = ReportSourceData(
+            checkIns: [reportCheckIn(day: 5, mood: 4)],
+            symptoms: [],
+            events: []
+        )
+        // A nil snapshot is the report boundary's representation of unavailable
+        // or denied HealthKit read access.
+        let report = ReportDataEngine.generate(
+            type: .complete,
+            dateRange: range,
+            source: source,
+            authorizedHealthKitSnapshot: nil,
+            calendar: calendar
+        )
+
+        let payload = AIAnalysisSummaryBuilder.payload(
+            report: report,
+            focus: .overall,
+            periodLabel: "Test period"
+        )
+        let request = AIRequestBuilder.aggregateAnalysis(payload: payload)
+
+        XCTAssertTrue(payload.aggregates.contains { $0.label == "Overall Mood" })
+        XCTAssertFalse(payload.aggregates.contains { $0.source == "Apple Health aggregate" })
+        XCTAssertFalse(request.privacyDisclosure.rawAppleHealthIncluded)
     }
 
     func testAggregateAIRequestExcludesRawRecordsAndRequiresApproval() async throws {
@@ -571,6 +682,141 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(response.analysisText?.contains("Value 0") == true)
     }
 
+    func testPrivateCloudUsageLimitFallsBackWithoutChangingApprovedHealthData() async throws {
+        let originalPayload = AIAnalysisPayload(
+            period: "Last 30 Days",
+            focus: "Sleep",
+            aggregates: [AIAggregateValue(
+                section: "Sleep summaries",
+                label: "Average Sleep",
+                value: "7 hours",
+                sampleSize: 20,
+                source: "Apple Health aggregate"
+            )]
+        )
+        let draft = AIRequestBuilder.aggregateAnalysis(payload: originalPayload)
+        let approved = AIRequestApproval.approve(
+            draft,
+            for: AIRoutingDecision(tier: .privateCloudCompute, reason: "Reviewed PCC")
+        )
+        let service = RoutedAIService(
+            availability: AIProviderAvailability(
+                onDeviceApple: false,
+                privateCloudCompute: true,
+                chatGPT: true,
+                network: true
+            ),
+            privateCloudAdapter: UsageLimitedAIProviderAdapter(tier: .privateCloudCompute)
+        )
+
+        let response = try await service.respond(to: approved)
+
+        XCTAssertEqual(response.tier, .journalOnly)
+        XCTAssertTrue(response.providerNote?.contains("ChatGPT was not contacted") == true)
+        XCTAssertEqual(approved.draft, draft)
+        XCTAssertEqual(approved.draft.analysis, originalPayload)
+    }
+
+    func testChatGPTFailureDoesNotChangeApprovedJournalPayloadOrUseAnotherProvider() async throws {
+        let originalPayload = AIAnalysisPayload(
+            period: "Last 30 Days",
+            focus: "Cognitive Symptoms",
+            question: "Perform deeper analysis",
+            aggregates: [],
+            relevantJournalExcerpts: [AIJournalExcerpt(
+                id: UUID(),
+                date: Date(timeIntervalSince1970: 1_750_000_000),
+                category: "Daily Check-In",
+                text: "A reviewed journal excerpt"
+            )]
+        )
+        let draft = AIRequestBuilder.askAboutData(payload: originalPayload)
+        let approved = AIRequestApproval.approveForChatGPT(draft)
+        let service = RoutedAIService(
+            availability: AIProviderAvailability(
+                onDeviceApple: true,
+                privateCloudCompute: true,
+                chatGPT: true,
+                network: true
+            ),
+            analysisLevel: .deeperChatGPT,
+            chatGPTAdapter: FailingAIProviderAdapter(tier: .chatGPT)
+        )
+
+        do {
+            _ = try await service.respond(to: approved)
+            XCTFail("A failed ChatGPT request should report its failure.")
+        } catch {
+            XCTAssertEqual(error as? AIServiceError, .providerUnavailable)
+        }
+        XCTAssertEqual(approved.draft, draft)
+        XCTAssertEqual(approved.draft.analysis, originalPayload)
+    }
+
+    func testChatGPTProviderSlotRejectsDifferentProviderAdapterBeforeInvocation() async throws {
+        let draft = AIRequestBuilder.askAboutData(payload: AIAnalysisPayload(
+            period: "Test", focus: "Overall", question: "Perform deeper analysis", aggregates: []
+        ))
+        let approved = AIRequestApproval.approveForChatGPT(draft)
+        let service = RoutedAIService(
+            availability: AIProviderAvailability(
+                onDeviceApple: true,
+                privateCloudCompute: true,
+                chatGPT: true,
+                network: true
+            ),
+            analysisLevel: .deeperChatGPT,
+            chatGPTAdapter: UnexpectedInvocationAIProviderAdapter(tier: .privateCloudCompute)
+        )
+
+        do {
+            _ = try await service.respond(to: approved)
+            XCTFail("A mismatched provider adapter should be rejected.")
+        } catch {
+            XCTAssertEqual(error as? AIServiceError, .providerAdapterMismatch)
+        }
+    }
+
+    func testChatGPTRejectsResponsesForWrongRequestOrProviderTier() async throws {
+        let draft = AIRequestBuilder.askAboutData(payload: AIAnalysisPayload(
+            period: "Test", focus: "Overall", question: "Perform deeper analysis", aggregates: []
+        ))
+        let approved = AIRequestApproval.approveForChatGPT(draft)
+        let availability = AIProviderAvailability(
+            onDeviceApple: true,
+            privateCloudCompute: true,
+            chatGPT: true,
+            network: true
+        )
+        let wrongRequestService = RoutedAIService(
+            availability: availability,
+            analysisLevel: .deeperChatGPT,
+            chatGPTAdapter: MismatchedAIProviderResponseAdapter(
+                tier: .chatGPT,
+                responseRequestID: UUID(),
+                responseTier: .chatGPT
+            )
+        )
+        let wrongTierService = RoutedAIService(
+            availability: availability,
+            analysisLevel: .deeperChatGPT,
+            chatGPTAdapter: MismatchedAIProviderResponseAdapter(
+                tier: .chatGPT,
+                responseRequestID: draft.id,
+                responseTier: .privateCloudCompute
+            )
+        )
+
+        for service in [wrongRequestService, wrongTierService] {
+            do {
+                _ = try await service.respond(to: approved)
+                XCTFail("A mismatched provider response should be rejected.")
+            } catch {
+                XCTAssertEqual(error as? AIServiceError, .invalidProviderResponse)
+            }
+        }
+    }
+
     func testAIRouterExplainsWhyAppleIntelligenceIsUnavailable() throws {
         let approved = AIRequestApproval.approve(AIRequestBuilder.aggregateAnalysis(
             payload: AIAnalysisPayload(period: "Test", focus: "Overall", aggregates: [])
@@ -857,6 +1103,59 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(excerpts.first?.text, records[0].text)
     }
 
+    func testLargeJournalHistoryIsReducedToRelevantExcerptsBeforeRouting() throws {
+        let relevantRecords = (0..<20).map { index in
+            SemanticJournalRecord(
+                id: UUID(),
+                date: Date(timeIntervalSince1970: 1_750_000_000 - Double(index * 86_400)),
+                category: "Daily Check-In",
+                text: "Activity worsened symptoms on relevant day \(index)."
+            )
+        }
+        let unrelatedRecords = (0..<980).map { index in
+            SemanticJournalRecord(
+                id: UUID(),
+                date: Date(timeIntervalSince1970: 1_740_000_000 - Double(index * 86_400)),
+                category: "Daily Check-In",
+                text: "Unrelated large-history marker \(index)."
+            )
+        }
+        let completeHistory = relevantRecords + unrelatedRecords
+
+        let excerpts = LocalSemanticJournalRetriever.retrieve(
+            question: "How has activity affected how I feel?",
+            records: completeHistory,
+            distance: { _, text in
+                text.contains("Activity worsened symptoms") ? 0.1 : 2
+            }
+        )
+        let draft = AIRequestBuilder.askAboutData(payload: AIAnalysisPayload(
+            period: "Large history",
+            focus: "Overall",
+            question: "How has activity affected how I feel?",
+            aggregates: [],
+            relevantJournalExcerpts: excerpts
+        ))
+        let approved = AIRequestApproval.approve(draft)
+        let decision = try AIModelRouter.selectTier(
+            for: approved,
+            availability: AIProviderAvailability(
+                onDeviceApple: true,
+                privateCloudCompute: false,
+                chatGPT: false,
+                network: true
+            )
+        )
+
+        XCTAssertEqual(completeHistory.count, 1_000)
+        XCTAssertEqual(excerpts.count, 6)
+        XCTAssertTrue(excerpts.allSatisfy { $0.text.contains("Activity worsened symptoms") })
+        XCTAssertFalse(draft.privacyPreview.contains("Unrelated large-history marker"))
+        XCTAssertTrue(draft.privacyDisclosure.journalTextIncluded)
+        XCTAssertTrue(draft.privacyDisclosure.excluded.contains("Unselected journal records"))
+        XCTAssertEqual(decision.tier, .onDeviceApple)
+    }
+
     func testSemanticRetrievalKeepsObviousWordFindingMatchWhenEmbeddingIsWeak() {
         let record = SemanticJournalRecord(
             id: UUID(),
@@ -939,8 +1238,12 @@ final class StatisticsEngineTests: XCTestCase {
             to: AIRequestApproval.approve(AIRequestBuilder.askAboutData(payload: payload))
         )
 
-        XCTAssertTrue(response.presentation?.summary.contains("Aug 30, 2026") == true)
-        XCTAssertTrue(response.presentation?.summary.contains("Sep 3, 2026") == true)
+        let firstExpectedDate = date(year: 2026, month: 8, day: 30)
+            .formatted(date: .abbreviated, time: .omitted)
+        let secondExpectedDate = date(year: 2026, month: 9, day: 3)
+            .formatted(date: .abbreviated, time: .omitted)
+        XCTAssertTrue(response.presentation?.summary.contains(firstExpectedDate) == true)
+        XCTAssertTrue(response.presentation?.summary.contains(secondExpectedDate) == true)
         XCTAssertEqual(response.presentation?.keyFindings, [])
     }
 

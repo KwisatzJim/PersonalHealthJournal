@@ -590,6 +590,7 @@ enum AIServiceError: LocalizedError, Equatable {
     case unsupportedPurpose
     case requestedProviderUnavailable
     case providerUnavailable
+    case providerUsageLimitReached
     case thirdPartyConsentRequired
     case providerAdapterMismatch
     case routingChangedSinceApproval
@@ -603,6 +604,8 @@ enum AIServiceError: LocalizedError, Equatable {
             "The requested AI provider is not configured or currently available. No information was sent."
         case .providerUnavailable:
             "The selected AI provider is not currently available."
+        case .providerUsageLimitReached:
+            "The selected AI provider's usage limit was reached. Your journal data was not changed."
         case .thirdPartyConsentRequired:
             "ChatGPT requires a separate review and explicit approval. No information was sent."
         case .providerAdapterMismatch:

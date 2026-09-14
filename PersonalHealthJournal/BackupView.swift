@@ -64,6 +64,9 @@ struct BackupView: View {
             Section {
                 SecureField("Backup Password", text: $password)
                     .textContentType(.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
             } header: {
                 Text("Encryption Password")
             } footer: {
