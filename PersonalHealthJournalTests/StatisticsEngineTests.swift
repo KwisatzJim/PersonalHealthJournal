@@ -1625,6 +1625,35 @@ final class StatisticsEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testHealthKitSleepDayIncludesThePreviousEvening() {
+        let selectedDate = date(year: 2026, month: 9, day: 16, hour: 10)
+
+        let range = HealthKitService.sleepDayRange(
+            endingOn: selectedDate,
+            calendar: calendar
+        )
+
+        XCTAssertEqual(range.start, date(year: 2026, month: 9, day: 15, hour: 18))
+        XCTAssertEqual(range.end, date(year: 2026, month: 9, day: 16, hour: 18))
+        XCTAssertTrue(range.contains(date(year: 2026, month: 9, day: 15, hour: 22)))
+        XCTAssertTrue(range.contains(date(year: 2026, month: 9, day: 16, hour: 6)))
+        XCTAssertFalse(range.contains(date(year: 2026, month: 9, day: 15, hour: 17)))
+    }
+
+    @MainActor
+    func testHealthKitDailySleepMatchesRoundedAppleHealthStages() {
+        let minutes = HealthKitService.appleHealthDailySleepMinutes(
+            stageDurations: [
+                301.46 * 60, // Core displays as 302 minutes.
+                29.09 * 60,  // Deep displays as 30 minutes.
+                96.82 * 60   // REM displays as 97 minutes.
+            ]
+        )
+
+        XCTAssertEqual(minutes, 7 * 60 + 9)
+    }
+
+    @MainActor
     func testOverallMoodMapsExplicitlyToStateOfMindValence() {
         XCTAssertEqual(HealthKitService.stateOfMindValence(for: 1), -1)
         XCTAssertEqual(HealthKitService.stateOfMindValence(for: 2), -0.5)

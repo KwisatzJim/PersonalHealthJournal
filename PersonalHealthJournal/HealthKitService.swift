@@ -456,9 +456,10 @@ final class HealthKitService: ObservableObject {
         let start = calendar.startOfDay(for: date)
         let end = calendar.date(byAdding: .day, value: 1, to: start)!
         let range = StatisticsDateRange(start: start, end: end)
+        let sleepRange = Self.sleepDayRange(endingOn: date, calendar: calendar)
         var summaries = [HealthTimelineSummary]()
 
-        if let sleep = await sleepTimelineSummary(in: range) { summaries.append(sleep) }
+        if let sleep = await sleepTimelineSummary(in: sleepRange) { summaries.append(sleep) }
         if let stateOfMind = await stateOfMindTimelineSummary(in: range) {
             summaries.append(stateOfMind)
         }
@@ -471,6 +472,20 @@ final class HealthKitService: ObservableObject {
         ) { summaries.append(weight) }
 
         timelineSummaries = summaries.sorted { $0.timestamp > $1.timestamp }
+    }
+
+    /// Apple Health assigns an overnight sleep session to the day on which the
+    /// person wakes. A midnight-to-midnight query drops the part before midnight,
+    /// so use an evening-to-evening window for the Home screen's daily summary.
+    static func sleepDayRange(
+        endingOn date: Date,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> StatisticsDateRange {
+        let dayStart = calendar.startOfDay(for: date)
+        let previousDay = calendar.date(byAdding: .day, value: -1, to: dayStart)!
+        let start = calendar.date(byAdding: .hour, value: 18, to: previousDay)!
+        let end = calendar.date(byAdding: .day, value: 1, to: start)!
+        return StatisticsDateRange(start: start, end: end)
     }
 
     func loadTrends(in range: StatisticsDateRange) async {
@@ -522,11 +537,25 @@ final class HealthKitService: ObservableObject {
         )
         guard let samples = try? await categorySamples(type, predicate: predicate) else { return nil }
         let asleep = samples.filter { asleepValues.contains($0.value) }
-        guard let timestamp = asleep.map(\.endDate).max(),
-              let value = await categoryDuration(.sleepAnalysis, in: range, asleepOnly: true) else {
-            return nil
+        guard let timestamp = asleep.map(\.endDate).max() else { return nil }
+        let stageDurations = Dictionary(grouping: asleep, by: \.value).values.map { stage in
+            stage.reduce(0.0) { duration, sample in
+                duration + min(sample.endDate, range.end)
+                    .timeIntervalSince(max(sample.startDate, range.start))
+            }
         }
+        let minutes = Self.appleHealthDailySleepMinutes(stageDurations: stageDurations)
+        guard minutes > 0 else { return nil }
+        let value = durationText(Double(minutes))
         return .init(id: "health-sleep", timestamp: timestamp, title: "Sleep", detail: value)
+    }
+
+    /// Apple Health rounds each asleep stage up to a whole minute before adding
+    /// the stages for its daily headline total.
+    static func appleHealthDailySleepMinutes(stageDurations: [TimeInterval]) -> Int {
+        stageDurations.reduce(0) { total, duration in
+            total + Int(ceil(duration / 60))
+        }
     }
 
     private func stateOfMindTimelineSummary(
