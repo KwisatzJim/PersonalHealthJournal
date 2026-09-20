@@ -9,6 +9,28 @@ Personal Health Journal is a local-first iPhone app for recording daily health i
 
 The journal database remains the authoritative source. AI features analyze only information assembled from the database and authorized Apple Health data; they do not replace or modify those records.
 
+## Screenshots
+
+| Home | Daily Check-In |
+| --- | --- |
+| <img src="docs/screenshots/home.jpg" alt="Personal Health Journal home screen" width="280"> | <img src="docs/screenshots/daily-check-in.jpg" alt="Daily Check-In screen" width="280"> |
+
+| Symptom Catalog | Event Log |
+| --- | --- |
+| <img src="docs/screenshots/symptom-catalog.jpg" alt="Symptom catalog screen" width="280"> | <img src="docs/screenshots/event-log.jpg" alt="Event logging screen" width="280"> |
+
+| Historical Entry | History |
+| --- | --- |
+| <img src="docs/screenshots/historical-entry.jpg" alt="Historical entry screen" width="280"> | <img src="docs/screenshots/history.jpg" alt="Journal history screen" width="280"> |
+
+| Trends | Reports |
+| --- | --- |
+| <img src="docs/screenshots/trends.jpg" alt="Health trends screen" width="280"> | <img src="docs/screenshots/reports.jpg" alt="Available reports screen" width="280"> |
+
+| Health Settings | Privacy and Backup Settings |
+| --- | --- |
+| <img src="docs/screenshots/settings-health.jpg" alt="Apple Health and journal settings" width="280"> | <img src="docs/screenshots/settings-privacy.jpg" alt="Backup, export, data removal, and privacy lock settings" width="280"> |
+
 ## Current development status
 
 Implementation is complete through Phase 51.
