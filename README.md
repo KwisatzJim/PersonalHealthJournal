@@ -99,6 +99,8 @@ Private Cloud Compute is not enabled. Xcode 27 includes `PrivateCloudComputeLang
 
 ## Privacy and AI behavior
 
+Temporary portable ZIPs and report PDFs use iOS Complete File Protection. The app removes its sharing copy after the share sheet finishes or is dismissed. Startup and Delete All App Data clear abandoned temporary copies. Keep files you saved or shared, including encrypted backups, according to the privacy needs of their contents.
+
 - Core journaling works without an AI provider or network connection.
 - Automatic routing never escalates a failed Apple/local request to ChatGPT.
 - Every AI request has a review screen showing included and excluded information.

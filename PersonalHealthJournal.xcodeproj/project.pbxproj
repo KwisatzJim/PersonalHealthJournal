@@ -17,6 +17,9 @@
 		A00000000000000000000008 /* EventView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000018 /* EventView.swift */; };
 		A00000000000000000000009 /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000019 /* HistoryView.swift */; };
 		A0000000000000000000000A /* HistoricalEntryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000000000000000000001A /* HistoricalEntryView.swift */; };
+		A39000000000000000000001 /* ReportNarrativeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A39000000000000000000002 /* ReportNarrativeView.swift */; };
+		A41000000000000000000001 /* AppPrivacyLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41000000000000000000002 /* AppPrivacyLock.swift */; };
+		A42000000000000000000001 /* DeleteAllDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A42000000000000000000002 /* DeleteAllDataView.swift */; };
 		B00000000000000000000001 /* StatisticsEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000011 /* StatisticsEngine.swift */; };
 		B00000000000000000000002 /* StatisticsEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000012 /* StatisticsEngineTests.swift */; };
 		C00000000000000000000001 /* TrendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* TrendsView.swift */; };
@@ -38,9 +41,6 @@
 		F0000000000000000000000E /* AIAnalysisView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001E /* AIAnalysisView.swift */; };
 		F0000000000000000000000F /* AIMedicalGuardrails.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0000000000000000000001F /* AIMedicalGuardrails.swift */; };
 		F00000000000000000000010 /* AskAboutMyDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000020 /* AskAboutMyDataView.swift */; };
-		A39000000000000000000001 /* ReportNarrativeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A39000000000000000000002 /* ReportNarrativeView.swift */; };
-		A41000000000000000000001 /* AppPrivacyLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A41000000000000000000002 /* AppPrivacyLock.swift */; };
-		A42000000000000000000001 /* DeleteAllDataView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A42000000000000000000002 /* DeleteAllDataView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -65,6 +65,9 @@
 		A00000000000000000000018 /* EventView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventView.swift; sourceTree = "<group>"; };
 		A00000000000000000000019 /* HistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryView.swift; sourceTree = "<group>"; };
 		A0000000000000000000001A /* HistoricalEntryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoricalEntryView.swift; sourceTree = "<group>"; };
+		A39000000000000000000002 /* ReportNarrativeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportNarrativeView.swift; sourceTree = "<group>"; };
+		A41000000000000000000002 /* AppPrivacyLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPrivacyLock.swift; sourceTree = "<group>"; };
+		A42000000000000000000002 /* DeleteAllDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteAllDataView.swift; sourceTree = "<group>"; };
 		B00000000000000000000011 /* StatisticsEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsEngine.swift; sourceTree = "<group>"; };
 		B00000000000000000000012 /* StatisticsEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsEngineTests.swift; sourceTree = "<group>"; };
 		B00000000000000000000013 /* PersonalHealthJournalTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PersonalHealthJournalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -88,9 +91,6 @@
 		F0000000000000000000001E /* AIAnalysisView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIAnalysisView.swift; sourceTree = "<group>"; };
 		F0000000000000000000001F /* AIMedicalGuardrails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIMedicalGuardrails.swift; sourceTree = "<group>"; };
 		F00000000000000000000020 /* AskAboutMyDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskAboutMyDataView.swift; sourceTree = "<group>"; };
-		A39000000000000000000002 /* ReportNarrativeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportNarrativeView.swift; sourceTree = "<group>"; };
-		A41000000000000000000002 /* AppPrivacyLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPrivacyLock.swift; sourceTree = "<group>"; };
-		A42000000000000000000002 /* DeleteAllDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteAllDataView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -223,7 +223,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2660;
-				LastUpgradeCheck = 2660;
+				LastUpgradeCheck = 2710;
 				TargetAttributes = {
 					A00000000000000000000040 = {
 						CreatedOnToolsVersion = 26.6;
@@ -329,23 +329,32 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
 				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
 				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
 				CLANG_WARN_EMPTY_BODY = YES;
 				CLANG_WARN_ENUM_CONVERSION = YES;
 				CLANG_WARN_INFINITE_RECURSION = YES;
 				CLANG_WARN_INT_CONVERSION = YES;
 				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
 				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
 				CLANG_WARN_STRICT_PROTOTYPES = YES;
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = MV65BFBFT7;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_OPTIMIZATION_LEVEL = 0;
@@ -364,6 +373,7 @@
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
@@ -375,23 +385,32 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
 				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
 				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
 				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
 				CLANG_WARN_EMPTY_BODY = YES;
 				CLANG_WARN_ENUM_CONVERSION = YES;
 				CLANG_WARN_INFINITE_RECURSION = YES;
 				CLANG_WARN_INT_CONVERSION = YES;
 				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
 				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
 				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
 				CLANG_WARN_STRICT_PROTOTYPES = YES;
 				CLANG_WARN_SUSPICIOUS_MOVE = YES;
 				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
 				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = MV65BFBFT7;
 				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -404,6 +423,7 @@
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
 				SWIFT_COMPILATION_MODE = wholemodule;
 			};
 			name = Release;
@@ -415,17 +435,16 @@
 				CODE_SIGN_ENTITLEMENTS = PersonalHealthJournal/PersonalHealthJournal.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = MV65BFBFT7;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Personal Health Journal";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jimkelley.PersonalHealthJournal;
@@ -446,17 +465,16 @@
 				CODE_SIGN_ENTITLEMENTS = PersonalHealthJournal/PersonalHealthJournal.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = MV65BFBFT7;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = "Personal Health Journal";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
-				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jimkelley.PersonalHealthJournal;
@@ -475,7 +493,6 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = MV65BFBFT7;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jimkelley.PersonalHealthJournalTests;
@@ -492,7 +509,6 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = MV65BFBFT7;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.jimkelley.PersonalHealthJournalTests;

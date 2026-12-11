@@ -38,6 +38,111 @@ enum PortableExportError: LocalizedError {
     }
 }
 
+final class TemporaryShareExport: Identifiable, Sendable {
+    let id: UUID
+    let url: URL
+    private let directory: URL
+
+    fileprivate init(id: UUID, directory: URL, url: URL) {
+        self.id = id
+        self.directory = directory
+        self.url = url
+    }
+
+    func remove() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    deinit { remove() }
+}
+
+struct TemporaryShareExportStore {
+    static let directoryName = "PersonalHealthJournal-ShareExports"
+    private static let launchName = UUID().uuidString
+    private let temporaryDirectory: URL
+    private let files = FileManager.default
+    private var root: URL { temporaryDirectory.appendingPathComponent(Self.directoryName, isDirectory: true) }
+
+    init(temporaryDirectory: URL = FileManager.default.temporaryDirectory) {
+        self.temporaryDirectory = temporaryDirectory
+    }
+
+    func write(_ data: Data, filename: String) throws -> TemporaryShareExport {
+        guard !filename.isEmpty, filename != ".", filename != "..", !filename.contains("/") else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let attributes: [FileAttributeKey: Any] = [
+            .posixPermissions: 0o700, .protectionKey: FileProtectionType.complete
+        ]
+        try createPrivateDirectoryIfNeeded(root, attributes: attributes)
+        let launch = root.appendingPathComponent(Self.launchName, isDirectory: true)
+        try createPrivateDirectoryIfNeeded(launch, attributes: attributes)
+
+        let id = UUID()
+        let directory = launch.appendingPathComponent(id.uuidString, isDirectory: true)
+        try files.createDirectory(at: directory, withIntermediateDirectories: false, attributes: attributes)
+        let export = TemporaryShareExport(id: id, directory: directory, url: directory.appendingPathComponent(filename))
+        try data.write(to: export.url, options: [.atomic, .completeFileProtection])
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: export.url.path)
+        return export
+    }
+
+    func purge(preservingCurrentLaunch: Bool = false) throws {
+        let topLevel = try files.contentsOfDirectory(at: temporaryDirectory, includingPropertiesForKeys: [])
+        var firstError: Error?
+        func attempt(_ cleanup: () throws -> Void) {
+            do {
+                try cleanup()
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                // Another cleanup may already have removed the same entry.
+            } catch {
+                if firstError == nil { firstError = error }
+            }
+        }
+
+        for item in topLevel {
+            let name = item.lastPathComponent
+            if name == Self.directoryName {
+                attempt {
+                    guard try isPrivateDirectory(item) else { return }
+                    for launch in try files.contentsOfDirectory(at: item, includingPropertiesForKeys: []) {
+                        let launchName = launch.lastPathComponent
+                        guard UUID(uuidString: launchName)?.uuidString == launchName,
+                              !preservingCurrentLaunch || launchName != Self.launchName else { continue }
+                        attempt {
+                            if try isPrivateDirectory(launch) { try files.removeItem(at: launch) }
+                        }
+                    }
+                }
+            } else if Self.isLegacyExportName(name) {
+                attempt {
+                    let values = try item.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+                    if values.isRegularFile == true, values.isSymbolicLink != true { try files.removeItem(at: item) }
+                }
+            }
+        }
+        if let firstError { throw firstError }
+    }
+
+    private func createPrivateDirectoryIfNeeded(_ url: URL, attributes: [FileAttributeKey: Any]) throws {
+        if files.fileExists(atPath: url.path) {
+            guard try isPrivateDirectory(url) else { throw CocoaError(.fileWriteNoPermission) }
+        } else {
+            try files.createDirectory(at: url, withIntermediateDirectories: false, attributes: attributes)
+        }
+    }
+
+    private func isPrivateDirectory(_ url: URL) throws -> Bool {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        return values.isDirectory == true && values.isSymbolicLink != true
+    }
+
+    private static func isLegacyExportName(_ name: String) -> Bool {
+        let pattern = #"\A(?:HealthJournal-[0-9]{4}-[0-9]{2}-[0-9]{2}\.zip|(?:Psychiatry|Primary-Care|Complete)-Report-[0-9]{4}-[0-9]{2}-[0-9]{2}\.pdf)\z"#
+        return name.range(of: pattern, options: .regularExpression) != nil
+    }
+}
+
 @MainActor
 enum PortableExportService {
     static func makeFiles(from snapshot: HealthJournalBackup, exportedAt: Date = .now) throws -> [PortableExportFile] {
@@ -71,14 +176,16 @@ enum PortableExportService {
         ]
     }
 
-    static func createArchive(from snapshot: HealthJournalBackup, exportedAt: Date = .now) throws -> URL {
+    static func createArchive(
+        from snapshot: HealthJournalBackup, exportedAt: Date = .now,
+        store: TemporaryShareExportStore = TemporaryShareExportStore()
+    ) throws -> TemporaryShareExport {
         let files = try makeFiles(from: snapshot, exportedAt: exportedAt)
         let archive = try ZipArchive.make(files)
         let filename = "HealthJournal-\(exportedAt.formatted(.iso8601.year().month().day())).zip"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
-        try archive.write(to: url, options: [.atomic, .completeFileProtection])
-        guard try Data(contentsOf: url) == archive else { throw PortableExportError.verificationFailed }
-        return url
+        let export = try store.write(archive, filename: filename)
+        guard try Data(contentsOf: export.url) == archive else { throw PortableExportError.verificationFailed }
+        return export
     }
 
     static func validatedSnapshot(from archive: Data) throws -> HealthJournalBackup {

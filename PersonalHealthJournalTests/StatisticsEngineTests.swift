@@ -1,3 +1,4 @@
+import UIKit
 import HealthKit
 import CoreGraphics
 import SwiftData
@@ -172,7 +173,20 @@ final class StatisticsEngineTests: XCTestCase {
         context.insert(PatientReportMarker(recordType: "dailyCheckIn", recordID: checkIn.id))
         try context.save()
 
-        let result = try LocalDataDeletionService.deleteAllAppData(from: context)
+        let temporary = try createExportFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = TemporaryShareExportStore(temporaryDirectory: temporary)
+        let pendingExport = try store.write(Data("temporary only".utf8), filename: "Report.pdf")
+        let encryptedBackup = temporary.appendingPathComponent("Backup.phjbackup")
+        try Data("encrypted fixture".utf8).write(to: encryptedBackup)
+        let savedCopy = temporary.appendingPathComponent("Saved Report.pdf")
+        try Data("saved fixture".utf8).write(to: savedCopy)
+
+        let result = try LocalDataDeletionService.deleteAllAppData(from: context, exportStore: store)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pendingExport.url.deletingLastPathComponent().path))
+        XCTAssertEqual(try Data(contentsOf: encryptedBackup), Data("encrypted fixture".utf8))
+        XCTAssertEqual(try Data(contentsOf: savedCopy), Data("saved fixture".utf8))
 
         XCTAssertEqual(result.deletedPersonalRecordCount, 10)
         XCTAssertGreaterThan(result.restoredBuiltInSymptomCount, 0)
@@ -1785,14 +1799,117 @@ final class StatisticsEngineTests: XCTestCase {
             sections: [ReportPDFSection(title: "Detailed Appendix", items: items)]
         )
 
-        let url = try ReportPDFExporter.generate(document)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let pdf = CGPDFDocument(url as CFURL)
+        let export = try ReportPDFExporter.generate(document)
+        defer { export.remove() }
+        let pdf = CGPDFDocument(export.url as CFURL)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: export.url.path)[.posixPermissions] as? Int, 0o600)
 
         XCTAssertNotNil(pdf)
         XCTAssertGreaterThan(pdf?.numberOfPages ?? 0, 1)
         XCTAssertEqual(pdf?.page(at: 1)?.getBoxRect(.mediaBox).width, 612)
         XCTAssertEqual(pdf?.page(at: 1)?.getBoxRect(.mediaBox).height, 792)
+    }
+
+    @MainActor
+    func testShareActivityRemovesOnlyItsOwnCopyOnCompletionAndCancellation() throws {
+        let temporary = try createExportFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = TemporaryShareExportStore(temporaryDirectory: temporary)
+        let first = try store.write(Data("first".utf8), filename: "Same day.zip")
+        let second = try store.write(Data("second".utf8), filename: "Same day.zip")
+        XCTAssertNotEqual(first.url.deletingLastPathComponent(), second.url.deletingLastPathComponent())
+        XCTAssertEqual(first.url.lastPathComponent, second.url.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: first.url), Data("first".utf8))
+        XCTAssertEqual(try Data(contentsOf: second.url), Data("second".utf8))
+
+        let firstActivity = TemporaryShareActivityView(export: first).makeActivityController()
+        let complete = try XCTUnwrap(firstActivity.completionWithItemsHandler)
+        complete(.copyToPasteboard, true, nil, nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.url.deletingLastPathComponent().path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.url.path))
+
+        let secondActivity = TemporaryShareActivityView(export: second).makeActivityController()
+        let cancel = try XCTUnwrap(secondActivity.completionWithItemsHandler)
+        cancel(nil, false, nil, nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.url.deletingLastPathComponent().path))
+    }
+
+    @MainActor
+    func testShareActivityTeardownAndUnpresentedExportBothCleanTheirFiles() throws {
+        let temporary = try createExportFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = TemporaryShareExportStore(temporaryDirectory: temporary)
+        let export = try store.write(Data("dismissed".utf8), filename: "Report.pdf")
+        let view = TemporaryShareActivityView(export: export)
+        let controller = view.makeActivityController()
+        TemporaryShareActivityView.dismantleUIViewController(controller, coordinator: view.makeCoordinator())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: export.url.deletingLastPathComponent().path))
+
+        var unpresented: TemporaryShareExport? = try store.write(Data("unpresented".utf8), filename: "Report.pdf")
+        let directory = try XCTUnwrap(unpresented).url.deletingLastPathComponent()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
+        unpresented = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testSharePurgeRemovesOnlyRecognizedAppTemporaryFiles() throws {
+        let temporary = try createExportFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = TemporaryShareExportStore(temporaryDirectory: temporary)
+        let managed = temporary.appendingPathComponent(TemporaryShareExportStore.directoryName, isDirectory: true)
+        let abandoned = managed.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: true)
+        try Data("abandoned".utf8).write(to: abandoned.appendingPathComponent("Report.pdf"))
+
+        let legacy = [
+            "HealthJournal-2026-02-03.zip", "Psychiatry-Report-2026-02-03.pdf",
+            "Primary-Care-Report-2026-02-03.pdf", "Complete-Report-2026-02-03.pdf",
+        ]
+        let retained = ["HealthJournal-2026-02-03.phjbackup", "Other-Report-2026-02-03.pdf", "HealthJournal-2026-02-03.zip.saved"]
+        for filename in legacy + retained {
+            try Data(filename.utf8).write(to: temporary.appendingPathComponent(filename))
+        }
+        let unrelatedDirectory = temporary.appendingPathComponent("HealthJournal-2026-02-04.zip", isDirectory: true)
+        try FileManager.default.createDirectory(at: unrelatedDirectory, withIntermediateDirectories: false)
+        let symlink = managed.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: unrelatedDirectory)
+
+        try store.purge()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+        for filename in legacy {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: temporary.appendingPathComponent(filename).path))
+        }
+        for filename in retained {
+            XCTAssertEqual(try Data(contentsOf: temporary.appendingPathComponent(filename)), Data(filename.utf8))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unrelatedDirectory.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: symlink.path))
+    }
+
+    func testStartupRetryPreservesExportsCreatedDuringThisLaunch() throws {
+        let temporary = try createExportFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let store = TemporaryShareExportStore(temporaryDirectory: temporary)
+        let managed = temporary.appendingPathComponent(TemporaryShareExportStore.directoryName, isDirectory: true)
+        let oldLaunch = managed.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let oldExport = oldLaunch.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: oldExport, withIntermediateDirectories: true)
+        try Data("old copy".utf8).write(to: oldExport.appendingPathComponent("Report.pdf"))
+        let current = try store.write(Data("new copy".utf8), filename: "Report.pdf")
+
+        try store.purge(preservingCurrentLaunch: true)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldLaunch.path))
+        XCTAssertEqual(try Data(contentsOf: current.url), Data("new copy".utf8))
+        try store.purge()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: current.url.path))
+    }
+
+    private func createExportFixtureDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        return directory
     }
 
     @MainActor
@@ -2254,9 +2371,10 @@ final class StatisticsEngineTests: XCTestCase {
             reportMarkers: [ReportMarkerRecord(id: UUID(), recordType: "dailyCheckIn", recordID: checkInID, createdAt: timestamp)]
         )
 
-        let archiveURL = try PortableExportService.createArchive(from: snapshot, exportedAt: timestamp)
-        defer { try? FileManager.default.removeItem(at: archiveURL) }
-        let validated = try PortableExportService.validatedSnapshot(from: Data(contentsOf: archiveURL))
+        let archive = try PortableExportService.createArchive(from: snapshot, exportedAt: timestamp)
+        defer { archive.remove() }
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: archive.url.path)[.posixPermissions] as? Int, 0o600)
+        let validated = try PortableExportService.validatedSnapshot(from: Data(contentsOf: archive.url))
         XCTAssertEqual(validated.calculatedRecordCount, 12)
 
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)

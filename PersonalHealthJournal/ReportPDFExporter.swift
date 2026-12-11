@@ -122,7 +122,10 @@ enum ReportPDFExporter {
     private static let pageBounds = CGRect(x: 0, y: 0, width: 612, height: 792)
     private static let textBounds = CGRect(x: 54, y: 100, width: 504, height: 620)
 
-    static func generate(_ document: ReportPDFDocument) throws -> URL {
+    static func generate(
+        _ document: ReportPDFDocument,
+        store: TemporaryShareExportStore = TemporaryShareExportStore()
+    ) throws -> TemporaryShareExport {
         let content = attributedContent(document.sections)
         let framesetter = CTFramesetterCreateWithAttributedString(content)
         let pageRanges = ranges(for: framesetter, length: content.length)
@@ -141,11 +144,8 @@ enum ReportPDFExporter {
         }
 
         let safeTitle = document.title.replacingOccurrences(of: " ", with: "-")
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(safeTitle)-\(Date.now.formatted(.iso8601.year().month().day()))")
-            .appendingPathExtension("pdf")
-        try data.write(to: url, options: .atomic)
-        return url
+        let filename = "\(safeTitle)-\(Date.now.formatted(.iso8601.year().month().day())).pdf"
+        return try store.write(data, filename: filename)
     }
 
     private static func attributedContent(_ sections: [ReportPDFSection]) -> NSAttributedString {
@@ -230,13 +230,13 @@ enum ReportPDFExporter {
 
 struct ReportPDFExportButton: View {
     let document: ReportPDFDocument
-    @State private var sharedPDF: SharedPDF?
+    @State private var sharedPDF: TemporaryShareExport?
     @State private var errorMessage: String?
 
     var body: some View {
         Button {
             do {
-                sharedPDF = SharedPDF(url: try ReportPDFExporter.generate(document))
+                sharedPDF = try ReportPDFExporter.generate(document)
             } catch {
                 errorMessage = "The PDF could not be generated. Please try again."
             }
@@ -244,7 +244,7 @@ struct ReportPDFExportButton: View {
             Label("Generate PDF", systemImage: "square.and.arrow.up")
         }
         .sheet(item: $sharedPDF) { item in
-            ActivityView(items: [item.url])
+            TemporaryShareActivityView(export: item)
         }
         .alert("PDF Export", isPresented: Binding(
             get: { errorMessage != nil },
@@ -255,17 +255,4 @@ struct ReportPDFExportButton: View {
             Text(errorMessage ?? "")
         }
     }
-}
-
-private struct SharedPDF: Identifiable {
-    let id = UUID()
-    let url: URL
-}
-
-private struct ActivityView: UIViewControllerRepresentable {
-    let items: [Any]
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

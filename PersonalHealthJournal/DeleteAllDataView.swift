@@ -16,7 +16,9 @@ enum LocalDataDeletionError: LocalizedError {
 
 @MainActor
 enum LocalDataDeletionService {
-    static func deleteAllAppData(from context: ModelContext) throws -> LocalDataDeletionResult {
+    static func deleteAllAppData(
+        from context: ModelContext, exportStore: TemporaryShareExportStore = TemporaryShareExportStore()
+    ) throws -> LocalDataDeletionResult {
         let recoverySnapshot = try BackupService.capture(from: context)
         let personalCount = recoverySnapshot.checkIns.count
             + recoverySnapshot.symptomDefinitions.filter { !$0.isBuiltIn }.count
@@ -28,6 +30,10 @@ enum LocalDataDeletionService {
             + recoverySnapshot.medicationEvents.count
             + recoverySnapshot.journalEvents.count
             + recoverySnapshot.reportMarkers.count
+
+        // The confirmed action includes app-owned temporary exports. A cleanup
+        // failure leaves the database intact and goes through the existing error alert.
+        try exportStore.purge()
 
         do {
             try context.fetch(FetchDescriptor<PatientReportMarker>()).forEach(context.delete)
@@ -84,7 +90,7 @@ struct DeleteAllDataView: View {
     var body: some View {
         List {
             Section {
-                Label("This permanently removes all journal records, custom symptoms, medications, events, and report markers from this app.", systemImage: "exclamationmark.triangle.fill")
+                Label("This permanently removes journal records, custom symptoms, medications, events, report markers, and the app’s temporary ZIP and PDF exports.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
             } header: {
                 Text("Permanent Deletion")

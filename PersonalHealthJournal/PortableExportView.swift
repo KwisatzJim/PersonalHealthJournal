@@ -5,7 +5,7 @@ import UIKit
 
 struct PortableExportView: View {
     @Environment(\.modelContext) private var modelContext
-    @State private var sharedExport: SharedPortableExport?
+    @State private var sharedExport: TemporaryShareExport?
     @State private var pendingImport: HealthJournalBackup?
     @State private var isChoosingImport = false
     @State private var showImportConfirmation = false
@@ -51,7 +51,7 @@ struct PortableExportView: View {
         .navigationTitle("Portable Export")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $sharedExport) { export in
-            PortableExportActivityView(items: [export.url])
+            TemporaryShareActivityView(export: export)
         }
         .fileImporter(
             isPresented: $isChoosingImport,
@@ -81,9 +81,9 @@ struct PortableExportView: View {
         isWorking = true
         do {
             let snapshot = try BackupService.capture(from: modelContext)
-            let url = try PortableExportService.createArchive(from: snapshot)
+            let export = try PortableExportService.createArchive(from: snapshot)
             statusMessage = "Portable export created: \(snapshot.metadata.recordCount) app-owned records."
-            sharedExport = SharedPortableExport(url: url)
+            sharedExport = export
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -118,17 +118,24 @@ struct PortableExportView: View {
     }
 }
 
-private struct SharedPortableExport: Identifiable {
-    let id = UUID()
-    let url: URL
-}
+struct TemporaryShareActivityView: UIViewControllerRepresentable {
+    let export: TemporaryShareExport
 
-private struct PortableExportActivityView: UIViewControllerRepresentable {
-    let items: [Any]
+    func makeCoordinator() -> TemporaryShareExport { export }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        makeActivityController()
+    }
+
+    func makeActivityController() -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [export.url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { [export] _, _, _, _ in export.remove() }
+        return controller
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: UIActivityViewController, coordinator: TemporaryShareExport) {
+        coordinator.remove()
+    }
 }
