@@ -15,6 +15,16 @@ Choose **Log a Symptom**, select a symptom and severity, then tap **Save**. Each
 
 Trends shows individual ratings. Older entries retain their recorded updates and end dates. You can back up repeated entries and restore them with this version. Older versions may reject those backups because they checked for overlapping episodes.
 
+## Report periods
+
+Choose **All** in the Psychiatry, Primary Care, Complete, or Life Events report to cover the earliest journal entry through today. Life Events starts with the first life event. With no entries, the range defaults to today. The usual summary and excerpt limits still apply.
+
+## Life Events Report
+
+Open **Reports → Life Events Report** and choose the last 30 days, the last 90 days, All, or a custom range. Both dates are included. The report lists events from oldest to newest with the date, time, category, impact when recorded, and full notes.
+
+Review the preview before tapping **Generate PDF**. The PDF includes every listed event, even if you left **Include in Next Report** off. Medication events and entries categorized as original historical notes are excluded. The report runs locally without Apple Health or AI.
+
 ## Screenshots
 
 | Home | Daily Check-In |

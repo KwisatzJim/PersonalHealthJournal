@@ -1,6 +1,7 @@
 import UIKit
 import HealthKit
 import CoreGraphics
+import PDFKit
 import SwiftData
 import XCTest
 @testable import PersonalHealthJournal
@@ -1751,6 +1752,37 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertEqual(statistic.severity.maximum, 2)
     }
 
+    func testAllHistoryUsesEarliestRecordThroughEndOfToday() {
+        let today = date(year: 2026, month: 9, day: 11, hour: 10)
+        let old = date(year: 2022, month: 3, day: 5, hour: 16)
+        let event = JournalEvent(timestamp: old, category: "work")
+        let imported = JournalEvent(timestamp: date(year: 2020, month: 1, day: 1),
+                                    category: JournalEventCategory.originalHistoricalNote)
+        let life = StatisticsDateRange.allHistory(
+            journalEvents: [imported, event], lifeEventsOnly: true, endingOn: today, calendar: calendar
+        )
+        XCTAssertEqual(ReportPeriod.all.label, "All")
+        XCTAssertEqual(life.start, calendar.startOfDay(for: old))
+        XCTAssertEqual(life.end, date(year: 2026, month: 9, day: 12))
+        XCTAssertTrue(life.contains(life.end.addingTimeInterval(-1)))
+        XCTAssertFalse(life.contains(life.end))
+        XCTAssertEqual(StatisticsDateRange.allHistory(
+            journalEvents: [], endingOn: today, calendar: calendar
+        ).start, calendar.startOfDay(for: today))
+
+        let checkIn = DailyCheckIn(entryDate: old)
+        let symptom = SymptomEpisode(symptomDefinitionID: UUID(), startDate: old)
+        let medication = MedicationEvent(medicationID: UUID(), eventType: "doseChanged", timestamp: old)
+        for range in [
+            StatisticsDateRange.allHistory(checkIns: [checkIn], journalEvents: [], endingOn: today, calendar: calendar),
+            .allHistory(symptomEpisodes: [symptom], journalEvents: [], endingOn: today, calendar: calendar),
+            .allHistory(medicationEvents: [medication], journalEvents: [], endingOn: today, calendar: calendar),
+            .allHistory(journalEvents: [event], endingOn: today, calendar: calendar)
+        ] {
+            XCTAssertEqual(range, life)
+        }
+    }
+
     func testReportTypesSelectRelevantStatisticsAndAuthorizedHealthData() {
         let range = StatisticsDateRange.sevenDays(
             endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
@@ -1807,6 +1839,13 @@ final class StatisticsEngineTests: XCTestCase {
             metrics: [HealthMetricSummary(id: "steps", section: "Activity", label: "Steps", value: "5,000")]
         )
         let emptySource = ReportSourceData(checkIns: [], symptoms: [], events: [])
+        let longerSnapshot = HealthKitSnapshot(
+            startDate: range.start.addingTimeInterval(-86400), endDate: range.end, metrics: partialSnapshot.metrics
+        )
+        XCTAssertTrue(ReportDataEngine.generate(
+            type: .complete, dateRange: range, source: emptySource,
+            authorizedHealthKitSnapshot: longerSnapshot, calendar: calendar
+        ).healthKitSummaries.isEmpty)
 
         XCTAssertTrue(ReportDataEngine.generate(
             type: .complete, dateRange: range, source: emptySource, calendar: calendar
@@ -1818,6 +1857,126 @@ final class StatisticsEngineTests: XCTestCase {
             authorizedHealthKitSnapshot: partialSnapshot,
             calendar: calendar
         ).healthKitSummaries.isEmpty)
+    }
+
+    func testLifeEventsReportIncludesMarkedAndUnmarkedEventsWithinDateRange() {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let first = JournalEvent(
+            timestamp: range.start, category: JournalEventCategory.work.rawValue,
+            impact: 2, notes: "Project started"
+        )
+        let last = JournalEvent(
+            timestamp: date(year: 2026, month: 9, day: 11, hour: 23),
+            category: JournalEventCategory.other.rawValue, notes: "Went to a concert", patientMarkedForReport: true
+        )
+        let checkIn = DailyCheckIn(entryDate: range.start, notes: "Check-in note")
+        checkIn.mood = 4
+        let symptom = SymptomDefinition(
+            name: "Synthetic Headache", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        let observation = DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: symptom.id, severity: 2)
+        let medication = Medication(name: "Synthetic Medication")
+        let doseChange = MedicationEvent(medicationID: medication.id, eventType: "doseChanged", timestamp: range.start)
+        let source = ReportSourceData(
+            checkIns: [checkIn], symptomDefinitions: [symptom], dailySymptoms: [observation],
+            symptomEpisodes: [], symptomChanges: [], medications: [medication], medicationEvents: [doseChange],
+            journalEvents: [
+                last,
+                JournalEvent(timestamp: range.end, category: JournalEventCategory.work.rawValue),
+                JournalEvent(timestamp: range.start, category: "Historical Note (Original)", notes: "Original imported text"),
+                JournalEvent(timestamp: range.start.addingTimeInterval(-1), category: JournalEventCategory.work.rawValue),
+                first
+            ],
+            reportMarkers: [
+                PatientReportMarker(recordType: "dailyCheckIn", recordID: checkIn.id),
+                PatientReportMarker(recordType: "medicationEvent", recordID: doseChange.id)
+            ]
+        )
+        let health = HealthKitSnapshot(
+            startDate: range.start, endDate: range.end,
+            metrics: [HealthMetricSummary(id: "steps", section: "Activity", label: "Steps", value: "5,000")]
+        )
+
+        let report = ReportDataEngine.generate(
+            type: .lifeEvents, dateRange: range, source: source, authorizedHealthKitSnapshot: health, calendar: calendar
+        )
+
+        XCTAssertEqual(report.type, .lifeEvents)
+        XCTAssertEqual(report.dateRange, range)
+        XCTAssertEqual(report.notableEvents.map(\.id), [first.id, last.id])
+        XCTAssertEqual(report.notableEvents.map(\.date), [first.timestamp, last.timestamp])
+        XCTAssertEqual(report.notableEvents.map(\.title), ["Work", "Other"])
+        XCTAssertEqual(report.notableEvents.map(\.category), ["Life Event", "Life Event"])
+        XCTAssertEqual(report.notableEvents.map(\.impact), [2, nil])
+        XCTAssertEqual(report.notableEvents.map(\.detail), ["Project started", "Went to a concert"])
+        XCTAssertTrue(report.coverage.isEmpty)
+        XCTAssertTrue(report.metrics.isEmpty)
+        XCTAssertTrue(report.symptoms.isEmpty)
+        XCTAssertTrue(report.patientMarkedObservations.isEmpty)
+        XCTAssertTrue(report.healthKitSummaries.isEmpty)
+    }
+
+    @MainActor
+    func testEditedHistoricalNoteStaysOutsideLifeEventsReport() {
+        let range = StatisticsDateRange.thirtyDays(endingOn: .now)
+        let note = JournalEvent(timestamp: range.start, category: "Historical Note (Original)", notes: "Original")
+        JournalEventPersistence.update(
+            note, timestamp: range.start, category: .stressfulEvent, impact: nil,
+            notes: "Edited private note", patientMarkedForReport: true
+        )
+        XCTAssertEqual(note.category, "Historical Note (Original)")
+        let report = ReportDataEngine.generate(
+            type: .lifeEvents, dateRange: range, source: ReportSourceData(journalEvents: [note])
+        )
+        XCTAssertTrue(report.notableEvents.isEmpty)
+    }
+
+    @MainActor
+    func testLifeEventsPDFIncludesEveryNoteInChronologicalOrder() throws {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
+        )
+        let notes = (1...12).map { "Synthetic event note \($0)\nSecond line for event \($0)" }
+        let events = notes.enumerated().map { index, note in
+            JournalEvent(
+                timestamp: range.start.addingTimeInterval(TimeInterval(index) * 3600),
+                category: JournalEventCategory.family.rawValue,
+                impact: index == 0 ? 3 : nil,
+                notes: note
+            )
+        }
+        let source = ReportSourceData(journalEvents: Array(events.reversed()))
+        let report = ReportDataEngine.generate(type: .lifeEvents, dateRange: range, source: source, calendar: calendar)
+
+        let document = ReportPDFDocument.from(
+            report: report, dateRange: "Sep 5–11, 2026", aiNarrative: "Unrelated narrative",
+            journalExcerpts: [ReportPDFItem(title: "Unrelated excerpt", detail: "Synthetic excerpt")],
+            includeDetailedAppendix: true
+        )
+
+        let export = try ReportPDFExporter.generate(document)
+        defer { export.remove() }
+        let pdf = try XCTUnwrap(PDFDocument(url: export.url))
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("Second line for event 12"))
+        XCTAssertFalse(text.contains("Unrelated narrative"))
+        XCTAssertFalse(text.contains("Synthetic excerpt"))
+
+        XCTAssertEqual(document.title, "Life Events Report")
+        XCTAssertEqual(document.dateRange, "Sep 5–11, 2026")
+        XCTAssertEqual(document.sections.count, 1)
+        let section = try XCTUnwrap(document.sections.first)
+        XCTAssertEqual(section.title, "Life Events")
+        let items = section.items
+        XCTAssertEqual(items.count, events.count)
+        XCTAssertEqual(items.map(\.detail), events.map(\.notes))
+        XCTAssertEqual(items.map(\.title), events.map { event in
+            let timestamp = event.timestamp.formatted(date: .abbreviated, time: .shortened)
+            let impact = event.impact == nil ? "" : " | Impact: High / Severe"
+            return "\(timestamp) | Family\(impact)"
+        })
     }
 
     @MainActor

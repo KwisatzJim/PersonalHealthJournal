@@ -4,6 +4,7 @@ enum ReportType: String, CaseIterable, Identifiable {
     case psychiatry
     case primaryCare
     case complete
+    case lifeEvents
 
     var id: Self { self }
 
@@ -12,7 +13,36 @@ enum ReportType: String, CaseIterable, Identifiable {
         case .psychiatry: "Psychiatry Report"
         case .primaryCare: "Primary Care Report"
         case .complete: "Complete Report"
+        case .lifeEvents: "Life Events Report"
         }
+    }
+}
+
+extension StatisticsDateRange {
+    static func allHistory(
+        checkIns: [DailyCheckIn] = [],
+        symptomEpisodes: [SymptomEpisode] = [],
+        medicationEvents: [MedicationEvent] = [],
+        journalEvents: [JournalEvent],
+        lifeEventsOnly: Bool = false,
+        endingOn today: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> Self {
+        // Daily symptom ratings use their check-in date. Empty journals start today.
+        var earliest = today
+        for event in journalEvents {
+            if lifeEventsOnly && event.category == JournalEventCategory.originalHistoricalNote { continue }
+            earliest = min(earliest, event.timestamp)
+        }
+        if !lifeEventsOnly {
+            for checkIn in checkIns { earliest = min(earliest, checkIn.entryDate) }
+            for episode in symptomEpisodes { earliest = min(earliest, episode.startDate) }
+            for event in medicationEvents { earliest = min(earliest, event.timestamp) }
+        }
+        return Self(
+            start: calendar.startOfDay(for: earliest),
+            end: Self.lastDays(1, endingOn: today, calendar: calendar).end
+        )
     }
 }
 
@@ -43,6 +73,7 @@ struct ReportEvent: Equatable, Identifiable {
     let category: String
     let title: String
     let detail: String?
+    var impact: Int? = nil
 }
 
 struct ReportObservation: Equatable, Identifiable {
@@ -102,6 +133,8 @@ struct ReportSourceData {
         let title: String
         let detail: String?
         let isMarkedForReport: Bool
+        var impact: Int? = nil
+        var isOriginalNote = false
     }
 
     let checkIns: [CheckIn]
@@ -177,16 +210,7 @@ struct ReportSourceData {
         }
         symptoms = symptomItems
 
-        var eventItems = journalEvents.map {
-            Event(
-                id: $0.id,
-                date: $0.timestamp,
-                category: "Life Event",
-                title: JournalEventCategory.label(for: $0.category),
-                detail: $0.notes,
-                isMarkedForReport: $0.patientMarkedForReport
-            )
-        }
+        var eventItems = Self.journalItems(journalEvents)
         eventItems += medicationEvents.map {
             let medicationName = medicationsByID[$0.medicationID]?.name ?? "Medication"
             return Event(
@@ -199,6 +223,25 @@ struct ReportSourceData {
             )
         }
         events = eventItems
+    }
+
+    init(journalEvents: [JournalEvent]) {
+        self.init(checkIns: [], symptoms: [], events: Self.journalItems(journalEvents))
+    }
+
+    private static func journalItems(_ journalEvents: [JournalEvent]) -> [Event] {
+        journalEvents.map {
+            Event(
+                id: $0.id,
+                date: $0.timestamp,
+                category: "Life Event",
+                title: JournalEventCategory.label(for: $0.category),
+                detail: $0.notes,
+                isMarkedForReport: $0.patientMarkedForReport,
+                impact: $0.impact,
+                isOriginalNote: $0.category == JournalEventCategory.originalHistoricalNote
+            )
+        }
     }
 
     private static func medicationEventLabel(_ rawValue: String) -> String {
@@ -223,6 +266,19 @@ enum ReportDataEngine {
         authorizedHealthKitSnapshot: HealthKitSnapshot? = nil,
         calendar: Calendar = .autoupdatingCurrent
     ) -> ReportData {
+        if type == .lifeEvents {
+            // Original historical notes share the journal event table with logged events.
+            let events = source.events
+                .filter { $0.category == "Life Event" && !$0.isOriginalNote && dateRange.contains($0.date) }
+                .sorted { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date < $1.date }
+                .map { ReportEvent(id: $0.id, date: $0.date, category: $0.category,
+                                   title: $0.title, detail: $0.detail, impact: $0.impact) }
+            return ReportData(
+                type: type, dateRange: dateRange, coverage: [], metrics: [], symptoms: [],
+                notableEvents: events, patientMarkedObservations: [], healthKitSummaries: []
+            )
+        }
+
         let checkIns = source.checkIns.filter { dateRange.contains($0.date) }
         let symptoms = source.symptoms.filter { dateRange.contains($0.date) }
         let events = source.events.filter { dateRange.contains($0.date) }
@@ -362,8 +418,8 @@ enum ReportDataEngine {
         range: StatisticsDateRange
     ) -> [ReportHealthSummary] {
         guard let snapshot,
-              snapshot.startDate <= range.start,
-              snapshot.endDate >= range.end else { return [] }
+              snapshot.startDate == range.start,
+              snapshot.endDate == range.end else { return [] }
 
         return snapshot.metrics.compactMap { metric in
             guard let value = metric.value else { return nil }

@@ -2,6 +2,8 @@ import SwiftData
 import SwiftUI
 
 enum JournalEventCategory: String, CaseIterable, Identifiable {
+    static let originalHistoricalNote = "Historical Note (Original)"
+
     case stressfulEvent
     case illness
     case injuryOrFall
@@ -75,7 +77,9 @@ enum JournalEventPersistence {
         modifiedAt: Date = .now
     ) {
         event.timestamp = timestamp
-        event.category = category.rawValue
+        if event.category != JournalEventCategory.originalHistoricalNote {
+            event.category = category.rawValue
+        }
         event.impact = impact
         event.notes = normalizedNotes(notes)
         event.patientMarkedForReport = patientMarkedForReport
@@ -256,9 +260,13 @@ struct JournalEventEditorView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("Category", selection: $category) {
-                    ForEach(JournalEventCategory.allCases) { category in
-                        Text(category.label).tag(category)
+                if event?.category == JournalEventCategory.originalHistoricalNote {
+                    LabeledContent("Category", value: JournalEventCategory.originalHistoricalNote)
+                } else {
+                    Picker("Category", selection: $category) {
+                        ForEach(JournalEventCategory.allCases) { category in
+                            Text(category.label).tag(category)
+                        }
                     }
                 }
 
@@ -346,7 +354,7 @@ struct JournalEventEditorView: View {
     }
 }
 
-private func impactLabel(_ impact: Int) -> String {
+func impactLabel(_ impact: Int) -> String {
     switch impact {
     case 1: "Low / Mild"
     case 2: "Moderate"

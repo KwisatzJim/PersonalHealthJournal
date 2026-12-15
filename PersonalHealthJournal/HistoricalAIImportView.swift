@@ -157,7 +157,7 @@ struct HistoricalAIImportView: View {
 
     private func save() {
         let timestamp = Calendar.autoupdatingCurrent.date(bySettingHour: 12, minute: 0, second: 0, of: selectedDate) ?? selectedDate
-        modelContext.insert(JournalEvent(timestamp: timestamp, category: "Historical Note (Original)", notes: originalNote))
+        modelContext.insert(JournalEvent(timestamp: timestamp, category: JournalEventCategory.originalHistoricalNote, notes: originalNote))
 
         for proposal in proposals where proposal.isIncluded {
             guard let symptom = activeSymptoms.first(where: { $0.name == proposal.symptomName }) else { continue }

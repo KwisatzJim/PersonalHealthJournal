@@ -46,7 +46,9 @@ struct CompleteReportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: refreshKey) {
             isLoadingHealth = true
-            healthSnapshot = await healthKit.reportSnapshot(in: dateRange)
+            let snapshot = await healthKit.reportSnapshot(in: dateRange)
+            guard !Task.isCancelled else { return }
+            healthSnapshot = snapshot
             isLoadingHealth = false
         }
         .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
@@ -167,13 +169,11 @@ struct CompleteReportView: View {
 
     private var journalSection: some View {
         Section("Journal Excerpts") {
-            let excerpts = checkIns
-                .filter { dateRange.contains($0.entryDate) && meaningful($0.notes) != nil }
-                .sorted { $0.entryDate < $1.entryDate }
+            let excerpts = journalExcerpts
             if excerpts.isEmpty {
                 Text("No Daily Check-In notes were recorded in this period.").foregroundStyle(.secondary)
             } else {
-                ForEach(excerpts.prefix(8)) { checkIn in
+                ForEach(excerpts) { checkIn in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(checkIn.entryDate.formatted(date: .abbreviated, time: .omitted))
                             .font(.caption).foregroundStyle(.secondary)
@@ -253,6 +253,11 @@ struct CompleteReportView: View {
     private var dateRange: StatisticsDateRange {
         let calendar = Calendar.autoupdatingCurrent
         switch period {
+        case .all:
+            return .allHistory(
+                checkIns: checkIns, symptomEpisodes: symptomEpisodes,
+                medicationEvents: medicationEvents, journalEvents: journalEvents
+            )
         case .last30Days, .sinceLastAppointment:
             return .thirtyDays(endingOn: .now)
         case .last90Days:
@@ -271,12 +276,15 @@ struct CompleteReportView: View {
     private var reportDateRangeText: String {
         "\(dateRange.start.formatted(date: .abbreviated, time: .omitted)) - \(dateRange.end.addingTimeInterval(-1).formatted(date: .abbreviated, time: .omitted))"
     }
-    private var pdfJournalExcerpts: [ReportPDFItem] {
-        checkIns
-            .filter { dateRange.contains($0.entryDate) && meaningful($0.notes) != nil }
+    private var journalExcerpts: ArraySlice<DailyCheckIn> {
+        let range = dateRange
+        return checkIns
+            .filter { range.contains($0.entryDate) && meaningful($0.notes) != nil }
             .sorted { $0.entryDate < $1.entryDate }
             .prefix(8)
-            .map { ReportPDFItem(
+    }
+    private var pdfJournalExcerpts: [ReportPDFItem] {
+        journalExcerpts.map { ReportPDFItem(
                 title: $0.entryDate.formatted(date: .abbreviated, time: .omitted),
                 detail: meaningful($0.notes)
             ) }

@@ -32,6 +32,12 @@ struct ReportsView: View {
                 }
 
                 NavigationLink {
+                    LifeEventsReportView()
+                } label: {
+                    Label(ReportType.lifeEvents.title, systemImage: "calendar.badge.clock")
+                }
+
+                NavigationLink {
                     CompleteReportView()
                 } label: {
                     Label("Complete Report", systemImage: "doc.text.magnifyingglass")
@@ -45,6 +51,7 @@ struct ReportsView: View {
 enum ReportPeriod: String, CaseIterable, Identifiable {
     case last30Days
     case last90Days
+    case all
     case sinceLastAppointment
     case custom
 
@@ -54,6 +61,7 @@ enum ReportPeriod: String, CaseIterable, Identifiable {
         switch self {
         case .last30Days: "Last 30 Days"
         case .last90Days: "Last 90 Days"
+        case .all: "All"
         case .sinceLastAppointment: "Since Last Appointment"
         case .custom: "Custom"
         }
@@ -99,7 +107,9 @@ struct PsychiatryReportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: refreshKey) {
             isLoadingHealth = true
-            healthSnapshot = await healthKit.reportSnapshot(in: dateRange)
+            let snapshot = await healthKit.reportSnapshot(in: dateRange)
+            guard !Task.isCancelled else { return }
+            healthSnapshot = snapshot
             isLoadingHealth = false
         }
         .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
@@ -278,6 +288,11 @@ struct PsychiatryReportView: View {
     private var dateRange: StatisticsDateRange {
         let calendar = Calendar.autoupdatingCurrent
         switch period {
+        case .all:
+            return .allHistory(
+                checkIns: checkIns, symptomEpisodes: symptomEpisodes,
+                medicationEvents: medicationEvents, journalEvents: journalEvents
+            )
         case .last30Days:
             return StatisticsDateRange.thirtyDays(endingOn: Date.now)
         case .last90Days:

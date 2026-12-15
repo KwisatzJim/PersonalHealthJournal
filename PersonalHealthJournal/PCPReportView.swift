@@ -39,7 +39,9 @@ struct PCPReportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: refreshKey) {
             isLoadingHealth = true
-            healthSnapshot = await healthKit.reportSnapshot(in: dateRange)
+            let snapshot = await healthKit.reportSnapshot(in: dateRange)
+            guard !Task.isCancelled else { return }
+            healthSnapshot = snapshot
             isLoadingHealth = false
         }
         .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
@@ -222,6 +224,11 @@ struct PCPReportView: View {
     private var dateRange: StatisticsDateRange {
         let calendar = Calendar.autoupdatingCurrent
         switch period {
+        case .all:
+            return .allHistory(
+                checkIns: checkIns, symptomEpisodes: symptomEpisodes,
+                medicationEvents: medicationEvents, journalEvents: journalEvents
+            )
         case .last30Days:
             return StatisticsDateRange.thirtyDays(endingOn: Date.now)
         case .last90Days:

@@ -25,6 +25,18 @@ struct ReportPDFDocument {
         includeLifeEvents: Bool = false,
         includeDetailedAppendix: Bool = false
     ) -> ReportPDFDocument {
+        if report.type == .lifeEvents {
+            let items = report.notableEvents.filter { $0.category == "Life Event" }.map { event in
+                let timestamp = event.date.formatted(date: .abbreviated, time: .shortened)
+                let impact = event.impact.map { " | Impact: " + impactLabel($0) } ?? ""
+                return ReportPDFItem(title: "\(timestamp) | \(event.title)\(impact)", detail: event.detail)
+            }
+            return ReportPDFDocument(
+                title: report.type.title, dateRange: dateRange,
+                sections: [ReportPDFSection(title: "Life Events", items: items)]
+            )
+        }
+
         var sections: [ReportPDFSection] = []
 
         if let aiNarrative, !aiNarrative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
