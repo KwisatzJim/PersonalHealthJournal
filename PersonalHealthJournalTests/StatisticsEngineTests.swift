@@ -1716,6 +1716,41 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(report.healthKitSummaries.isEmpty)
     }
 
+    func testReportCountsIndependentSymptomEntriesOnTheirRecordedDays() throws {
+        let range = StatisticsDateRange.sevenDays(
+            endingOn: date(year: 2026, month: 9, day: 11),
+            calendar: calendar
+        )
+        let symptom = SymptomDefinition(
+            name: "Synthetic Headache", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        let timestamps = [
+            date(year: 2026, month: 6, day: 1, hour: 10), // Legacy record with no end date.
+            date(year: 2026, month: 9, day: 5, hour: 8),
+            date(year: 2026, month: 9, day: 5, hour: 18),
+            date(year: 2026, month: 9, day: 7, hour: 13)
+        ]
+        let entries = timestamps.map { SymptomEpisode(symptomDefinitionID: symptom.id, startDate: $0) }
+        let changes = zip(entries, [3, 1, 2, 2]).map { entry, severity in
+            SymptomChange(episodeID: entry.id, timestamp: entry.startDate, severity: severity)
+        }
+        let source = ReportSourceData(
+            checkIns: [], symptomDefinitions: [symptom], dailySymptoms: [],
+            symptomEpisodes: entries, symptomChanges: changes,
+            medications: [], medicationEvents: [], journalEvents: [], reportMarkers: []
+        )
+
+        let report = ReportDataEngine.generate(
+            type: .complete, dateRange: range, source: source, calendar: calendar
+        )
+
+        XCTAssertEqual(report.symptoms.count, 1)
+        let statistic = try XCTUnwrap(report.symptoms.first)
+        XCTAssertEqual(statistic.daysReported, 2)
+        XCTAssertEqual(statistic.severity.count, 3)
+        XCTAssertEqual(statistic.severity.maximum, 2)
+    }
+
     func testReportTypesSelectRelevantStatisticsAndAuthorizedHealthData() {
         let range = StatisticsDateRange.sevenDays(
             endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
@@ -2032,22 +2067,108 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertNoThrow(try backup.validate())
     }
 
-    func testOverlappingEpisodeAndDoseRangesAreDetectedWithoutChangingRecords() throws {
+    @MainActor
+    func testBackupRestoresRepeatedSymptomEntriesAndLegacyDetails() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let symptom = SymptomDefinition(
+            name: "Synthetic Headache", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        context.insert(symptom)
+
+        let closedStart = date(year: 2026, month: 5, day: 20, hour: 8)
+        let closedEnd = date(year: 2026, month: 5, day: 20, hour: 13)
+        let closed = SymptomEpisode(
+            symptomDefinitionID: symptom.id, startDate: closedStart, endDate: closedEnd, notes: "Legacy note"
+        )
+        let openStart = date(year: 2026, month: 6, day: 1, hour: 10)
+        let open = SymptomEpisode(symptomDefinitionID: symptom.id, startDate: openStart)
+        let laterChange = SymptomChange(
+            episodeID: closed.id, timestamp: closedStart.addingTimeInterval(3600), severity: 3, note: "Legacy update"
+        )
+        context.insert(closed)
+        context.insert(open)
+        context.insert(SymptomChange(episodeID: closed.id, timestamp: closedStart, severity: 2))
+        context.insert(SymptomChange(episodeID: open.id, timestamp: openStart, severity: 2))
+        context.insert(laterChange)
+
+        let morning = date(year: 2026, month: 9, day: 12, hour: 8)
+        let evening = date(year: 2026, month: 9, day: 12, hour: 19)
+        let firstEntry = SymptomEntryPersistence.create(
+            in: context, symptomID: symptom.id, timestamp: morning, severity: 1, notes: "Morning"
+        )
+        let secondEntry = SymptomEntryPersistence.create(
+            in: context, symptomID: symptom.id, timestamp: evening, severity: 3,
+            notes: "Evening", patientMarkedForReport: true
+        )
+        try context.save()
+        let legacyUpdateID = laterChange.id
+        let episodeIDs = [closed.id, open.id, firstEntry.id, secondEntry.id]
+        let snapshot = try BackupService.capture(from: context)
+        let password = "synthetic-password"
+        let data = try BackupService.encryptedData(for: snapshot, password: password)
+        let decrypted = try BackupService.decryptAndValidate(data, password: password)
+
+        let restoredStore = try integrityTestContainer()
+        let restoredContext = restoredStore.mainContext
+        try BackupService.restore(decrypted, into: restoredContext)
+        let restored = try restoredContext.fetch(
+            FetchDescriptor<SymptomEpisode>(sortBy: [SortDescriptor(\.startDate)])
+        )
+        XCTAssertEqual(restored.map(\.id), episodeIDs)
+        XCTAssertEqual(restored.map(\.startDate), [closedStart, openStart, morning, evening])
+        XCTAssertEqual(restored.map(\.endDate), [closedEnd, nil, nil, nil])
+        XCTAssertEqual(restored.map(\.notes), ["Legacy note", nil, "Morning", "Evening"])
+        XCTAssertEqual(restored.map(\.patientMarkedForReport), [false, false, false, true])
+        XCTAssertTrue(restored.allSatisfy { $0.symptomDefinitionID == symptom.id })
+
+        let restoredChanges = try restoredContext.fetch(
+            FetchDescriptor<SymptomChange>(sortBy: [SortDescriptor(\.timestamp)])
+        )
+        XCTAssertEqual(restoredChanges.map(\.episodeID), [closed.id, closed.id, open.id, firstEntry.id, secondEntry.id])
+        XCTAssertEqual(restoredChanges.map(\.timestamp), [closedStart, laterChange.timestamp, openStart, morning, evening])
+        XCTAssertEqual(restoredChanges.map(\.severity), [2, 3, 2, 1, 3])
+        let restoredLegacyUpdate = try XCTUnwrap(restoredChanges.first { $0.id == legacyUpdateID })
+        XCTAssertEqual(restoredLegacyUpdate.note, "Legacy update")
+    }
+
+    func testLegacyRatingsAtSameTimeHaveConsistentInitialRating() {
+        let timestamp = Date.now
+        let entry = SymptomEpisode(symptomDefinitionID: UUID(), startDate: timestamp)
+        let first = SymptomChange(episodeID: entry.id, timestamp: timestamp, severity: 1)
+        let second = SymptomChange(episodeID: entry.id, timestamp: timestamp, severity: 3)
+        let note = SymptomChange(episodeID: entry.id, timestamp: timestamp, severity: 2, note: "Update")
+        XCTAssertEqual(entry.initialRating(in: [note, first])?.id, first.id)
+        XCTAssertEqual(entry.initialRating(in: [first, second])?.id, entry.initialRating(in: [second, first])?.id)
+    }
+
+    func testDoseChangeRespectsCalendarDaysAndCannotInvertPreviousPeriod() {
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: .now)
+        let evening = day.addingTimeInterval(18 * 3600)
+        let dose = MedicationDosePeriod(medicationID: UUID(), doseText: "5 mg",
+            frequencyText: "Daily", startDate: evening)
+        let sameDay = evening.addingTimeInterval(3600)
+        XCTAssertNil(DataIntegrityRules.automaticDoseEnd(for: dose, before: sameDay))
+        XCTAssertTrue(DataIntegrityRules.hasOverlappingDosePeriod(
+            medicationID: dose.medicationID, start: sameDay, end: nil, periods: [dose]
+        ))
+        let nextMorning = evening.addingTimeInterval(12 * 3600)
+        XCTAssertEqual(DataIntegrityRules.automaticDoseEnd(for: dose, before: nextMorning), evening)
+        XCTAssertNil(dose.endDate)
+    }
+
+    func testOverlappingDoseRangesAreDetectedWithoutChangingRecords() {
         let start = date(year: 2026, month: 9, day: 1)
-        let symptomID = UUID(), medicationID = UUID()
-        let episode = SymptomEpisode(symptomDefinitionID: symptomID, startDate: start,
-            endDate: start.addingTimeInterval(2 * 86_400))
+        let medicationID = UUID()
         let dose = MedicationDosePeriod(medicationID: medicationID, doseText: "5 mg", frequencyText: "Daily",
             startDate: start, endDate: start.addingTimeInterval(2 * 86_400))
 
-        XCTAssertTrue(DataIntegrityRules.hasOverlappingSymptomEpisode(symptomID: symptomID,
-            start: start.addingTimeInterval(86_400), end: nil, episodes: [episode]))
         XCTAssertTrue(DataIntegrityRules.hasOverlappingDosePeriod(medicationID: medicationID,
             start: start.addingTimeInterval(86_400), end: nil, periods: [dose]))
         XCTAssertFalse(DataIntegrityRules.hasOverlappingDosePeriod(medicationID: medicationID,
             start: start.addingTimeInterval(2 * 86_400), end: nil, periods: [dose]))
         XCTAssertEqual(dose.doseText, "5 mg")
-        XCTAssertEqual(episode.startDate, start)
     }
 
     @MainActor

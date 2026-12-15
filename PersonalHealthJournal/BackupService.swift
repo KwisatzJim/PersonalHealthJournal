@@ -123,16 +123,6 @@ struct HealthJournalBackup: Codable {
             throw BackupError.invalidContents("A life event on \(event.timestamp.formatted(date: .abbreviated, time: .omitted)) has impact \(event.impact!), outside 1–3.")
         }
 
-        for (index, episode) in episodes.enumerated() {
-            guard !episodes.dropFirst(index + 1).contains(where: {
-                $0.symptomDefinitionID == episode.symptomDefinitionID
-                    && DataIntegrityRules.rangesOverlap(start: episode.startDate, end: episode.endDate,
-                        otherStart: $0.startDate, otherEnd: $0.endDate)
-            }) else {
-                let name = symptomDefinitions.first { $0.id == episode.symptomDefinitionID }?.name ?? "Unknown symptom"
-                throw BackupError.invalidContents("\(name) has overlapping symptom episodes. Edit or end one of those episodes before backing up.")
-            }
-        }
         for (index, period) in dosePeriods.enumerated() {
             guard !dosePeriods.dropFirst(index + 1).contains(where: {
                 $0.medicationID == period.medicationID

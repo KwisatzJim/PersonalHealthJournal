@@ -152,7 +152,7 @@ struct HistoryView: View {
             HistoryItem(
                 episode: $0,
                 symptomName: symptomName(for: $0),
-                severity: initialChange(for: $0)?.severity
+                severity: $0.initialRating(in: changes)?.severity
             )
         }
         items += medications.map { HistoryItem(medication: $0) }
@@ -232,12 +232,6 @@ struct HistoryView: View {
         medications.first { $0.id == id }?.name
     }
 
-    private func initialChange(for episode: SymptomEpisode) -> SymptomChange? {
-        changes
-            .filter { $0.episodeID == episode.id }
-            .min { $0.timestamp < $1.timestamp }
-    }
-
     @ViewBuilder
     private func editor(for item: HistoryItem) -> some View {
         switch item.record {
@@ -246,10 +240,13 @@ struct HistoryView: View {
                 DailyCheckInView(draft: dailyCheckInDraft, initialDate: checkIn.entryDate)
             }
         case let .episode(episode):
+            let rating = episode.initialRating(in: changes)
             HistorySymptomEditor(
                 episode: episode,
-                initialChange: initialChange(for: episode),
-                symptomName: symptomName(for: episode)
+                initialChange: rating,
+                symptomName: symptomName(for: episode),
+                nextChange: changes.filter { $0.episodeID == episode.id && $0.id != rating?.id }
+                    .map(\.timestamp).min()
             )
         case let .medication(medication):
             HistoryMedicationEditor(medication: medication)
@@ -395,7 +392,7 @@ private struct HistoryItem: Identifiable {
         timestamp = episode.startDate
         title = symptomName
         let severityText = severity.map(historySeverityLabel) ?? "Severity Not Recorded"
-        detail = "\(severityText) · \(episode.endDate == nil ? "Ongoing" : "Ended")"
+        detail = severityText
         symbol = "waveform.path.ecg"
         category = .symptoms
         medicationName = nil
@@ -461,23 +458,24 @@ private struct HistorySymptomEditor: View {
     let episode: SymptomEpisode
     let initialChange: SymptomChange?
     let symptomName: String
+    let nextChange: Date?
+    let latestTimestamp: Date
 
     @State private var startDate: Date
     @State private var severity: Int
-    @State private var hasEndDate: Bool
-    @State private var endDate: Date
     @State private var notes: String
     @State private var patientMarkedForReport: Bool
     @State private var errorMessage: String?
 
-    init(episode: SymptomEpisode, initialChange: SymptomChange?, symptomName: String) {
+    init(episode: SymptomEpisode, initialChange: SymptomChange?, symptomName: String, nextChange: Date?) {
         self.episode = episode
         self.initialChange = initialChange
         self.symptomName = symptomName
+        // Keep legacy updates and recorded end dates in chronological order.
+        self.nextChange = nextChange
+        latestTimestamp = min(.now, episode.endDate ?? .distantFuture, nextChange ?? .distantFuture)
         _startDate = State(initialValue: episode.startDate)
         _severity = State(initialValue: initialChange?.severity ?? 1)
-        _hasEndDate = State(initialValue: episode.endDate != nil)
-        _endDate = State(initialValue: episode.endDate ?? .now)
         _notes = State(initialValue: episode.notes ?? "")
         _patientMarkedForReport = State(initialValue: episode.patientMarkedForReport)
     }
@@ -487,22 +485,18 @@ private struct HistorySymptomEditor: View {
             Form {
                 Section("Symptom") {
                     Text(symptomName)
-                    Picker("Initial Severity", selection: $severity) {
+                    Picker("Severity", selection: $severity) {
                         Text("Mild").tag(1)
                         Text("Moderate").tag(2)
                         Text("Severe").tag(3)
                     }
                 }
 
-                Section("Dates") {
-                    DatePicker("Started", selection: $startDate, in: ...Date.now)
-                    Toggle("Has End Date", isOn: $hasEndDate)
-                    if hasEndDate {
-                        DatePicker("Ended", selection: $endDate, in: startDate...Date.now)
-                    }
+                Section("Date and Time") {
+                    DatePicker("Recorded", selection: $startDate, in: ...latestTimestamp)
                 }
 
-                Section("Episode Note") {
+                Section("Note") {
                     TextField("Optional note", text: $notes, axis: .vertical)
                         .lineLimit(3...8)
                     Toggle("Include in Next Report", isOn: $patientMarkedForReport)
@@ -512,16 +506,16 @@ private struct HistorySymptomEditor: View {
             .navigationTitle("Edit Symptom")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { editorToolbar(save: save, dismiss: dismiss) }
-            .onChange(of: startDate) {
-                if endDate < startDate { endDate = startDate }
-            }
             .historySaveError($errorMessage)
         }
     }
 
     private func save() {
+        if startDate != episode.startDate, let nextChange, startDate >= nextChange {
+            errorMessage = "Choose a time before the first saved update for this entry."
+            return
+        }
         episode.startDate = startDate
-        episode.endDate = hasEndDate ? endDate : nil
         episode.notes = notes.isEmpty ? nil : notes
         episode.patientMarkedForReport = !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && patientMarkedForReport
         episode.modifiedAt = .now
@@ -613,7 +607,7 @@ private struct HistoryDosePeriodEditor: View {
         _frequencyText = State(initialValue: period.frequencyText)
         _startDate = State(initialValue: period.startDate)
         _hasEndDate = State(initialValue: period.endDate != nil)
-        _endDate = State(initialValue: period.endDate ?? .now)
+        _endDate = State(initialValue: max(period.startDate, period.endDate ?? .now))
     }
 
     var body: some View {
@@ -625,10 +619,10 @@ private struct HistoryDosePeriodEditor: View {
                     TextField("Frequency", text: $frequencyText)
                 }
                 Section("Dates") {
-                    DatePicker("Started", selection: $startDate, in: ...Date.now, displayedComponents: .date)
+                    DatePicker("Started", selection: $startDate, displayedComponents: .date)
                     Toggle("Has End Date", isOn: $hasEndDate)
                     if hasEndDate {
-                        DatePicker("Ended", selection: $endDate, in: startDate...Date.now, displayedComponents: .date)
+                        DatePicker("Ended", selection: $endDate, in: startDate..., displayedComponents: .date)
                     }
                 }
             }

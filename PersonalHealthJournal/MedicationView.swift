@@ -330,31 +330,27 @@ private struct DosePeriodEditorView: View {
     private func save() {
         guard !isSaving else { return }
         let proposedEnd = recordsDoseChange || !hasEndDate ? nil : endDate
-        let periodsRemainingAfterAutomaticClose = allDosePeriods.filter {
-            !(recordsDoseChange && $0.medicationID == medication.id
-                && $0.endDate == nil && $0.startDate < startDate)
+        var closures: [(MedicationDosePeriod, Date)] = []
+        let remaining = allDosePeriods.filter { period in
+            guard recordsDoseChange, period.medicationID == medication.id,
+                  let end = DataIntegrityRules.automaticDoseEnd(for: period, before: startDate)
+            else { return true }
+            closures.append((period, end))
+            return false
         }
         guard !DataIntegrityRules.hasOverlappingDosePeriod(
             medicationID: medication.id,
             start: startDate,
             end: proposedEnd,
-            periods: periodsRemainingAfterAutomaticClose
+            periods: remaining
         ) else {
             errorMessage = "This medication already has a dose period during those dates. Edit the existing period instead."
             return
         }
         isSaving = true
-        if recordsDoseChange {
-            let calendar = Calendar.autoupdatingCurrent
-            let precedingDay = calendar.date(byAdding: .day, value: -1, to: startDate)
-
-            for period in allDosePeriods
-            where period.medicationID == medication.id &&
-                period.endDate == nil &&
-                period.startDate < startDate {
-                period.endDate = precedingDay
-                period.modifiedAt = .now
-            }
+        for (period, end) in closures {
+            period.endDate = end
+            period.modifiedAt = .now
         }
 
         modelContext.insert(

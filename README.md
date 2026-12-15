@@ -9,6 +9,12 @@ Personal Health Journal is a local-first iPhone app for recording daily health i
 
 The journal database remains the authoritative source. AI features analyze only information assembled from the database and authorized Apple Health data; they do not replace or modify those records.
 
+## Logging symptoms
+
+Choose **Log a Symptom**, select a symptom and severity, then tap **Save**. Each save records the current date and time. You can log the same symptom again at any time, even if an older entry never had an end date. To record a past symptom, use **Historical Entry**. To correct a time, severity, or note, use **History**.
+
+Trends shows individual ratings. Older entries retain their recorded updates and end dates. You can back up repeated entries and restore them with this version. Older versions may reject those backups because they checked for overlapping episodes.
+
 ## Screenshots
 
 | Home | Daily Check-In |

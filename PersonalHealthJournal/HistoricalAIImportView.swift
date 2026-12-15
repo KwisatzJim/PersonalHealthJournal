@@ -161,14 +161,13 @@ struct HistoricalAIImportView: View {
 
         for proposal in proposals where proposal.isIncluded {
             guard let symptom = activeSymptoms.first(where: { $0.name == proposal.symptomName }) else { continue }
-            let episode = SymptomEpisode(
-                symptomDefinitionID: symptom.id,
-                startDate: timestamp,
-                endDate: timestamp,
+            SymptomEntryPersistence.create(
+                in: modelContext,
+                symptomID: symptom.id,
+                timestamp: timestamp,
+                severity: proposal.severity,
                 notes: "Reviewed structured observation from historical note"
             )
-            modelContext.insert(episode)
-            modelContext.insert(SymptomChange(episodeID: episode.id, timestamp: timestamp, severity: proposal.severity))
         }
 
         do {

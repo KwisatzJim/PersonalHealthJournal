@@ -491,7 +491,7 @@ struct AskAboutMyDataView: View {
                 id: episode.id,
                 date: episode.startDate,
                 category: symptomName,
-                text: "A \(symptomName) episode was recorded."
+                text: "\(symptomName) was recorded."
             )
         }
         return dailyRecords + episodeRecords

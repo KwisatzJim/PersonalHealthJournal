@@ -510,10 +510,7 @@ private struct HomeView: View {
     }
 
     private func initialSeverity(for episode: SymptomEpisode) -> Int {
-        changes
-            .filter { $0.episodeID == episode.id }
-            .min { $0.timestamp < $1.timestamp }?
-            .severity ?? 0
+        episode.initialRating(in: changes)?.severity ?? 0
     }
 
     private func isInitialChange(_ change: SymptomChange) -> Bool {
@@ -521,7 +518,7 @@ private struct HomeView: View {
             return false
         }
 
-        return change.timestamp == episode.startDate
+        return change.timestamp == episode.startDate && episode.initialRating(in: changes)?.id == change.id
     }
 
     private func severityLabel(_ severity: Int) -> String {

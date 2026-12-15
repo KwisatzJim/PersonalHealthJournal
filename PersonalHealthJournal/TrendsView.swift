@@ -364,7 +364,6 @@ private struct SymptomTrendView: View {
                 LabeledContent("Days reported", value: "\(reportedDays) / \(selectedRange.days)")
                 LabeledContent("Moderate / severe", value: dayText(moderateOrSevereDays))
                 LabeledContent("Average severity", value: averageSeverityText)
-                LabeledContent("Longest episode", value: longestEpisodeText)
             }
 
             Section("Severity Over Time") {
@@ -373,12 +372,6 @@ private struct SymptomTrendView: View {
                         .foregroundStyle(.secondary)
                 } else {
                     Chart(chartPoints) { point in
-                        LineMark(
-                            x: .value("Date", point.date),
-                            y: .value("Severity", point.severity)
-                        )
-                        .interpolationMethod(.stepEnd)
-
                         PointMark(
                             x: .value("Date", point.date),
                             y: .value("Severity", point.severity)
@@ -448,23 +441,6 @@ private struct SymptomTrendView: View {
             return "No data"
         }
         return mean.formatted(.number.precision(.fractionLength(1)))
-    }
-
-    private var longestEpisodeText: String {
-        let durations = episodes.compactMap { episode -> TimeInterval? in
-            guard episode.symptomDefinitionID == symptom.id,
-                  dateRange.contains(episode.startDate) else { return nil }
-            return StatisticsEngine.episodeDuration(
-                start: episode.startDate,
-                end: episode.endDate ?? .now
-            )
-        }
-        guard let duration = durations.max() else { return "No episodes" }
-
-        let totalMinutes = Int(duration / 60)
-        let hours = totalMinutes / 60
-        let minutes = totalMinutes % 60
-        return hours == 0 ? "\(minutes) min" : "\(hours) hr \(minutes) min"
     }
 
     private func dayText(_ count: Int) -> String {

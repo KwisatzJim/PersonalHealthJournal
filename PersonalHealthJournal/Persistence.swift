@@ -394,6 +394,17 @@ enum HealthJournalMigrationPlan: SchemaMigrationPlan {
 // to HealthJournalMigrationPlan with an explicit migration stage so existing
 // journals are upgraded rather than erased and recreated.
 
+extension SymptomEpisode {
+    func initialRating(in changes: [SymptomChange]) -> SymptomChange? {
+        let matches = changes.filter { $0.episodeID == id && $0.timestamp == startDate }
+        // Older updates can share a timestamp. Use a stable tie-breaker across screens.
+        return matches.min { lhs, rhs in
+            if (lhs.note == nil) != (rhs.note == nil) { return lhs.note == nil }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+}
+
 enum DataIntegrityRules {
     static func rangesOverlap(
         start: Date,
@@ -404,17 +415,18 @@ enum DataIntegrityRules {
         start < (otherEnd ?? .distantFuture) && otherStart < (end ?? .distantFuture)
     }
 
-    static func hasOverlappingSymptomEpisode(
-        symptomID: UUID,
-        start: Date,
-        end: Date?,
-        excludingID: UUID? = nil,
-        episodes: [SymptomEpisode]
-    ) -> Bool {
-        episodes.contains {
-            $0.id != excludingID && $0.symptomDefinitionID == symptomID
-                && rangesOverlap(start: start, end: end, otherStart: $0.startDate, otherEnd: $0.endDate)
+    // Dose pickers show calendar days, but older records can include a time of day.
+    static func automaticDoseEnd(
+        for period: MedicationDosePeriod,
+        before change: Date,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> Date? {
+        let changeDay = calendar.startOfDay(for: change)
+        guard period.endDate == nil, period.startDate < changeDay,
+              let previousDay = calendar.date(byAdding: .day, value: -1, to: changeDay) else {
+            return nil
         }
+        return max(period.startDate, previousDay)
     }
 
     static func hasOverlappingDosePeriod(
