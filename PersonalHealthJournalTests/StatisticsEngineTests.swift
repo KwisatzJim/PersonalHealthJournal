@@ -1979,6 +1979,111 @@ final class StatisticsEngineTests: XCTestCase {
         })
     }
 
+    func testSymptomReportKeepsRepeatedEntriesAndLegacyChangesSeparate() {
+        let headache = SymptomDefinition(
+            name: "Synthetic Headache", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        let nausea = SymptomDefinition(
+            name: "Synthetic Nausea", category: "General Physical", isBuiltIn: false, sortOrder: 1
+        )
+        let legacyStart = date(year: 2026, month: 9, day: 5, hour: 8)
+        let repeatTime = date(year: 2026, month: 9, day: 5, hour: 11)
+        let changeTime = date(year: 2026, month: 9, day: 5, hour: 13)
+        let legacy = SymptomEpisode(
+            symptomDefinitionID: headache.id, startDate: legacyStart,
+            endDate: date(year: 2026, month: 9, day: 5, hour: 16), notes: "Original symptom note"
+        )
+        let repeated = SymptomEpisode(
+            symptomDefinitionID: headache.id, startDate: repeatTime, notes: "New independent entry"
+        )
+        let checkInDate = date(year: 2026, month: 9, day: 6, hour: 9)
+        let checkIn = DailyCheckIn(entryDate: checkInDate, notes: "Unrelated daily check-in note")
+
+        let entries = SymptomReportEntry.entries(
+            definitions: [headache, nausea],
+            episodes: [repeated, legacy],
+            changes: [
+                SymptomChange(episodeID: legacy.id, timestamp: changeTime, severity: 3, note: "Later severity note"),
+                SymptomChange(episodeID: repeated.id, timestamp: repeatTime, severity: 2),
+                SymptomChange(episodeID: legacy.id, timestamp: legacyStart, severity: 1, note: "Initial severity note")
+            ],
+            checkIns: [checkIn],
+            observations: [
+                DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: nausea.id, severity: 0),
+                DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: headache.id, severity: 2)
+            ]
+        )
+
+        XCTAssertEqual(entries.map(\.date), [legacyStart, repeatTime, changeTime, checkInDate])
+        XCTAssertEqual(entries.map(\.name), Array(repeating: headache.name, count: 4))
+        XCTAssertEqual(entries.map(\.severity), [1, 2, 3, 2])
+        XCTAssertEqual(entries.map(\.notes), [
+            "Original symptom note\nInitial severity note", "New independent entry", "Later severity note", nil
+        ])
+        XCTAssertEqual(entries.map(\.timestampText), [
+            legacyStart.formatted(date: .abbreviated, time: .shortened),
+            repeatTime.formatted(date: .abbreviated, time: .shortened),
+            "\(changeTime.formatted(date: .abbreviated, time: .shortened)) · Update",
+            "\(checkInDate.formatted(date: .abbreviated, time: .omitted)) · Daily Check-In"
+        ])
+    }
+
+    func testTimelineReportPeriodsIncludeEarliestDayAndWholeCustomEndDay() {
+        let calendar = Calendar.autoupdatingCurrent
+        let oldDate = date(year: 2020, month: 2, day: 29, hour: 12)
+        let firstDay = calendar.startOfDay(for: oldDate)
+        let followingDay = calendar.date(byAdding: .day, value: 1, to: firstDay)!
+
+        let all = TimelineReportPeriod(selection: .all).range(earliest: oldDate)
+        XCTAssertEqual(all.start, firstDay)
+        XCTAssertTrue(all.contains(oldDate))
+
+        let custom = TimelineReportPeriod(
+            selection: .custom, customStart: oldDate, customEnd: oldDate
+        ).range(earliest: nil)
+        XCTAssertEqual(custom.start, firstDay)
+        XCTAssertEqual(custom.end, followingDay)
+        XCTAssertTrue(custom.contains(followingDay.addingTimeInterval(-1)))
+        XCTAssertFalse(custom.contains(followingDay))
+    }
+
+    @MainActor
+    func testSymptomPDFRendersEveryEntryAcrossMultiplePages() throws {
+        let symptom = SymptomDefinition(
+            name: "Synthetic Headache", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        let start = date(year: 2026, month: 9, day: 5)
+        let episodes = (1...30).map { index in
+            SymptomEpisode(
+                symptomDefinitionID: symptom.id, startDate: start.addingTimeInterval(TimeInterval(index) * 60),
+                notes: "Symptom note number \(index)\nSecond line for symptom \(index)."
+            )
+        }
+        let changes = episodes.map { SymptomChange(episodeID: $0.id, timestamp: $0.startDate, severity: 2) }
+        let entries = SymptomReportEntry.entries(
+            definitions: [symptom], episodes: Array(episodes.reversed()), changes: changes,
+            checkIns: [], observations: []
+        )
+
+        let document = ReportPDFDocument.symptoms(entries: entries, dateRange: "Sep 5, 2026")
+        XCTAssertEqual(document.title, "Symptom Report")
+        XCTAssertEqual(document.dateRange, "Sep 5, 2026")
+        let items = document.sections.flatMap(\.items)
+        XCTAssertEqual(items.count, episodes.count)
+        XCTAssertEqual(items.map(\.detail), episodes.map(\.notes))
+
+        let export = try ReportPDFExporter.generate(document)
+        defer { export.remove() }
+        let pdf = try XCTUnwrap(PDFDocument(url: export.url))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        let rendered = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(rendered.contains(symptom.name))
+        XCTAssertTrue(rendered.contains("Moderate"))
+        for index in 1...episodes.count {
+            XCTAssertTrue(rendered.contains("Second line for symptom \(index)."))
+        }
+    }
+
     @MainActor
     func testPDFExporterPaginatesLongReport() throws {
         let items = (1...160).map {

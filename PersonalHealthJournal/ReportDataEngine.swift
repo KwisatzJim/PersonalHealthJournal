@@ -435,3 +435,78 @@ enum ReportDataEngine {
         }
     }
 }
+
+// A chronological report keeps individual ratings instead of using the peak
+// severity that the summary reports calculate for an entire episode.
+struct SymptomReportEntry: Identifiable {
+    enum Source: Int { case log, update, checkIn }
+
+    let id: String
+    let date: Date
+    let name: String
+    let severity: Int?
+    let notes: String?
+    let source: Source
+
+    var timestampText: String {
+        switch source {
+        case .log: date.formatted(date: .abbreviated, time: .shortened)
+        case .update: "\(date.formatted(date: .abbreviated, time: .shortened)) · Update"
+        case .checkIn: "\(date.formatted(date: .abbreviated, time: .omitted)) · Daily Check-In"
+        }
+    }
+
+    var severityText: String {
+        switch severity {
+        case 1: "Mild"
+        case 2: "Moderate"
+        case 3: "Severe"
+        default: "Not recorded"
+        }
+    }
+
+    static func entries(
+        definitions: [SymptomDefinition],
+        episodes: [SymptomEpisode],
+        changes: [SymptomChange],
+        checkIns: [DailyCheckIn],
+        observations: [DailySymptomObservation]
+    ) -> [Self] {
+        let names = Dictionary(uniqueKeysWithValues: definitions.map { ($0.id, $0.name) })
+        let dates = Dictionary(uniqueKeysWithValues: checkIns.map { ($0.id, $0.entryDate) })
+        let grouped = Dictionary(grouping: changes, by: \.episodeID)
+        var result: [Self] = []
+        for episode in episodes {
+            let ratings = grouped[episode.id] ?? []
+            let initial = episode.initialRating(in: ratings)
+            let name = names[episode.symptomDefinitionID] ?? "Archived Symptom"
+            var notes = [episode.notes].compactMap { $0 }
+            if let note = initial?.note, note != episode.notes { notes.append(note) }
+            result.append(Self(
+                id: "log-\(episode.id)", date: episode.startDate, name: name,
+                severity: initial?.severity, notes: notes.isEmpty ? nil : notes.joined(separator: "\n"),
+                source: .log
+            ))
+            for change in ratings where change.id != initial?.id {
+                result.append(Self(
+                    id: "update-\(change.id)", date: change.timestamp, name: name,
+                    severity: change.severity, notes: change.note, source: .update
+                ))
+            }
+        }
+        for observation in observations where observation.severity > 0 {
+            guard let date = dates[observation.checkInID] else { continue }
+            result.append(Self(
+                id: "daily-\(observation.id)", date: date,
+                name: names[observation.symptomDefinitionID] ?? "Archived Symptom",
+                severity: observation.severity, notes: nil, source: .checkIn
+            ))
+        }
+        return result.sorted {
+            if $0.date != $1.date { return $0.date < $1.date }
+            if $0.source != $1.source { return $0.source.rawValue < $1.source.rawValue }
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.id < $1.id
+        }
+    }
+}

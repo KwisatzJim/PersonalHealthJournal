@@ -4,13 +4,13 @@ import SwiftUI
 struct LifeEventsReportView: View {
     @Query private var journalEvents: [JournalEvent]
 
-    @State private var period = ReportPeriod.last30Days
-    @State private var customStart = StatisticsDateRange.thirtyDays(endingOn: .now).start
-    @State private var customEnd = Date.now
+    @State private var period = TimelineReportPeriod()
 
     var body: some View {
-        let selectedRange = dateRange
-        let includedDates = dateRangeText(for: selectedRange)
+        let selectedRange = period.range(earliest: journalEvents.lazy
+            .filter { $0.category != JournalEventCategory.originalHistoricalNote }
+            .map(\.timestamp).min())
+        let includedDates = selectedRange.reportDatesText
         let report = ReportDataEngine.generate(
             type: .lifeEvents,
             dateRange: selectedRange,
@@ -18,7 +18,10 @@ struct LifeEventsReportView: View {
         )
 
         List {
-            rangeSection(includedDates: includedDates)
+            TimelineReportRangeSection(
+                period: $period, range: selectedRange,
+                footer: "The preview is generated on this iPhone. It includes every life event note for the selected dates, including notes you haven’t marked for a report."
+            )
             eventsSection(report.notableEvents)
             Section {
                 ReportPDFExportButton(document: .from(report: report, dateRange: includedDates))
@@ -29,25 +32,6 @@ struct LifeEventsReportView: View {
         }
         .navigationTitle(ReportType.lifeEvents.title)
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func rangeSection(includedDates: String) -> some View {
-        Section {
-            Picker("Report Period", selection: $period) {
-                ForEach(ReportPeriod.allCases.filter { $0 != .sinceLastAppointment }) { option in
-                    Text(option.label).tag(option)
-                }
-            }
-            if period == .custom {
-                DatePicker("Start", selection: $customStart, in: ...customEnd, displayedComponents: .date)
-                DatePicker("End", selection: $customEnd, in: customStart...Date.now, displayedComponents: .date)
-            }
-            LabeledContent("Included Dates", value: includedDates)
-        } header: {
-            Text("Report Range")
-        } footer: {
-            Text("The preview is generated on this iPhone. It includes every life event note for the selected dates, including notes you haven’t marked for a report.")
-        }
     }
 
     private func eventsSection(_ events: [ReportEvent]) -> some View {
@@ -77,16 +61,26 @@ struct LifeEventsReportView: View {
             }
         }
     }
+}
 
-    private var dateRange: StatisticsDateRange {
+struct TimelineReportPeriod {
+    var selection = ReportPeriod.last30Days
+    var customStart = StatisticsDateRange.thirtyDays(endingOn: .now).start
+    var customEnd = Date.now
+
+    func range(earliest: @autoclosure () -> Date?) -> StatisticsDateRange {
         let calendar = Calendar.autoupdatingCurrent
-        switch period {
+        let today = Date.now
+        switch selection {
         case .all:
-            return .allHistory(journalEvents: journalEvents, lifeEventsOnly: true)
+            return StatisticsDateRange(
+                start: calendar.startOfDay(for: min(earliest() ?? today, today)),
+                end: StatisticsDateRange.lastDays(1, endingOn: today, calendar: calendar).end
+            )
         case .last30Days, .sinceLastAppointment:
-            return .thirtyDays(endingOn: .now, calendar: calendar)
+            return .thirtyDays(endingOn: today, calendar: calendar)
         case .last90Days:
-            return .ninetyDays(endingOn: .now, calendar: calendar)
+            return .ninetyDays(endingOn: today, calendar: calendar)
         case .custom:
             return StatisticsDateRange(
                 start: calendar.startOfDay(for: customStart),
@@ -94,10 +88,37 @@ struct LifeEventsReportView: View {
             )
         }
     }
+}
 
-    private func dateRangeText(for range: StatisticsDateRange) -> String {
-        let start = range.start.formatted(date: .abbreviated, time: .omitted)
-        let end = range.end.addingTimeInterval(-1).formatted(date: .abbreviated, time: .omitted)
-        return "\(start) – \(end)"
+extension StatisticsDateRange {
+    var reportDatesText: String {
+        let first = start.formatted(date: .abbreviated, time: .omitted)
+        let last = end.addingTimeInterval(-1).formatted(date: .abbreviated, time: .omitted)
+        return "\(first) – \(last)"
+    }
+}
+
+struct TimelineReportRangeSection: View {
+    @Binding var period: TimelineReportPeriod
+    let range: StatisticsDateRange
+    let footer: String
+
+    var body: some View {
+        Section {
+            Picker("Report Period", selection: $period.selection) {
+                ForEach(ReportPeriod.allCases.filter { $0 != .sinceLastAppointment }) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            if period.selection == .custom {
+                DatePicker("Start", selection: $period.customStart, in: ...period.customEnd, displayedComponents: .date)
+                DatePicker("End", selection: $period.customEnd, in: period.customStart...Date.now, displayedComponents: .date)
+            }
+            LabeledContent("Included Dates", value: range.reportDatesText)
+        } header: {
+            Text("Report Range")
+        } footer: {
+            Text(footer)
+        }
     }
 }

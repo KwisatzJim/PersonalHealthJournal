@@ -17,7 +17,13 @@ Trends shows individual ratings. Older entries retain their recorded updates and
 
 ## Report periods
 
-Choose **All** in the Psychiatry, Primary Care, Complete, or Life Events report to cover the earliest journal entry through today. Life Events starts with the first life event. With no entries, the range defaults to today. The usual summary and excerpt limits still apply.
+Choose **All** to cover the earliest journal entry through today. The Symptom and Life Events reports start with the first entry of their respective kind. With no entries, the range defaults to today. The usual summary and excerpt limits still apply to Psychiatry, Primary Care, and Complete reports.
+
+## Symptom Report
+
+Open **Reports → Symptom Report** and choose Last 30 Days, Last 90 Days, All, or Custom. Each log shows the symptom name, date, time, severity, and any notes. Repeated logs and older updates appear separately, oldest first.
+
+Daily Check-In ratings above zero show the check-in date because they have no symptom time. General check-in notes stay private. Review the preview before tapping **Generate PDF**. The PDF includes every listed entry and its full symptom notes, even when **Include in Next Report** was off.
 
 ## Life Events Report
 

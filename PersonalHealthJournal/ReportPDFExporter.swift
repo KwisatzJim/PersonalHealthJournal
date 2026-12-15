@@ -17,6 +17,17 @@ struct ReportPDFDocument {
     let dateRange: String
     let sections: [ReportPDFSection]
 
+    static func symptoms(entries: [SymptomReportEntry], dateRange: String) -> Self {
+        let items = entries.map { entry in
+            ReportPDFItem(
+                title: "\(entry.timestampText) | \(entry.name) | Severity: \(entry.severityText)",
+                detail: entry.notes
+            )
+        }
+        return Self(title: "Symptom Report", dateRange: dateRange,
+                    sections: [ReportPDFSection(title: "Symptoms", items: items)])
+    }
+
     static func from(
         report: ReportData,
         dateRange: String,

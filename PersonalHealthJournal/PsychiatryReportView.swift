@@ -32,6 +32,12 @@ struct ReportsView: View {
                 }
 
                 NavigationLink {
+                    SymptomReportView()
+                } label: {
+                    Label("Symptom Report", systemImage: "waveform.path.ecg")
+                }
+
+                NavigationLink {
                     LifeEventsReportView()
                 } label: {
                     Label(ReportType.lifeEvents.title, systemImage: "calendar.badge.clock")
