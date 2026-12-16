@@ -14,6 +14,13 @@ struct HealthJournalBackup: Codable {
     static let format = "PersonalHealthJournalBackup"
     static let schemaVersion = 1
 
+    // Older readers would treat assessments and questions as shareable life events.
+    // Use the oldest compatible format for each journal.
+    static func requiredVersion(for events: [JournalEventRecord]) -> Int {
+        if events.contains(where: { AppointmentQuestion.matches($0.category) }) { return 3 }
+        return events.contains { ManualAssessmentKind.matches($0.category) } ? 2 : schemaVersion
+    }
+
     let format: String
     let metadata: BackupMetadata
     let checkIns: [CheckInRecord]
@@ -33,7 +40,7 @@ struct HealthJournalBackup: Codable {
     }
 
     func validate() throws {
-        guard format == Self.format, metadata.schemaVersion == Self.schemaVersion else {
+        guard format == Self.format, metadata.schemaVersion == Self.requiredVersion(for: journalEvents) else {
             throw BackupError.unsupportedFormat
         }
         guard metadata.recordCount == calculatedRecordCount else {
@@ -118,6 +125,18 @@ struct HealthJournalBackup: Codable {
             episode.endDate.map { $0 < episode.startDate } ?? false
         }) {
             throw BackupError.invalidContents("A symptom episode ending \(episode.endDate!.formatted(date: .abbreviated, time: .omitted)) ends before it begins.")
+        }
+        for assessment in journalEvents where ManualAssessmentKind.matches(assessment.category) {
+            guard let result = assessment.notes, !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  assessment.impact == nil, !assessment.patientMarkedForReport else {
+                throw BackupError.invalidContents("A manual assessment is missing its result or has invalid event fields.")
+            }
+        }
+        for question in journalEvents where AppointmentQuestion.matches(question.category) {
+            guard let text = question.notes, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  question.impact == nil, !question.patientMarkedForReport else {
+                throw BackupError.invalidContents("An appointment question is missing text or has invalid event fields.")
+            }
         }
         if let event = journalEvents.first(where: { $0.impact.map { !(1...3).contains($0) } ?? false }) {
             throw BackupError.invalidContents("A life event on \(event.timestamp.formatted(date: .abbreviated, time: .omitted)) has impact \(event.impact!), outside 1–3.")
@@ -258,7 +277,7 @@ enum BackupService {
             + medications.count + doses.count + medicationEvents.count + journalEvents.count + markers.count
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "Development"
         let backup = HealthJournalBackup(format: HealthJournalBackup.format,
-            metadata: BackupMetadata(createdAt: .now, schemaVersion: HealthJournalBackup.schemaVersion,
+            metadata: BackupMetadata(createdAt: .now, schemaVersion: HealthJournalBackup.requiredVersion(for: journalEvents),
                 appVersion: version, recordCount: count), checkIns: checkIns, symptomDefinitions: definitions,
             observations: observations, episodes: episodes, changes: changes, medications: medications,
             dosePeriods: doses, medicationEvents: medicationEvents, journalEvents: journalEvents, reportMarkers: markers)

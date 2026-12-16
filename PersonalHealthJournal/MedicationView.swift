@@ -375,7 +375,7 @@ private struct DosePeriodEditorView: View {
     }
 }
 
-private enum MedicationEventType: String, CaseIterable, Identifiable {
+enum MedicationEventType: String, CaseIterable, Identifiable {
     case missedDose
     case lateDose
     case prnDose

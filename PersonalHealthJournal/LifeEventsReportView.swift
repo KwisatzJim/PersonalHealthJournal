@@ -8,7 +8,7 @@ struct LifeEventsReportView: View {
 
     var body: some View {
         let selectedRange = period.range(earliest: journalEvents.lazy
-            .filter { $0.category != JournalEventCategory.originalHistoricalNote }
+            .filter { JournalEventCategory.isLifeEvent($0.category) }
             .map(\.timestamp).min())
         let includedDates = selectedRange.reportDatesText
         let report = ReportDataEngine.generate(

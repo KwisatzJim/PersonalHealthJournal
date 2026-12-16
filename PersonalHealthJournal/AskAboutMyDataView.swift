@@ -183,6 +183,23 @@ enum AIQuestionRouter {
     }
 }
 
+/// Reports accept only an exact date match. Publish both periods together so
+/// a refresh cannot pair a new current period with a stale previous period.
+struct QuestionSleepHistory {
+    let current: HealthKitSnapshot?
+    let previous: HealthKitSnapshot?
+
+    @MainActor
+    static func load(
+        current range: StatisticsDateRange,
+        read: (StatisticsDateRange) async -> HealthKitSnapshot?
+    ) async -> Self {
+        let current = await read(range)
+        let previous = await read(range.previousPeriod)
+        return Self(current: current, previous: previous)
+    }
+}
+
 enum AIQuestionSummaryBuilder {
     static func payload(
         question: String,
@@ -265,8 +282,9 @@ struct AskAboutMyDataView: View {
     @StateObject private var healthKit = HealthKitService()
     @AppStorage("aiProcessingPreference") private var processingPreferenceRaw = AIProcessingPreference.automatic.rawValue
     @State private var question = ""
+    @State private var today = Date.now
     @State private var selectedDatasets = Set<AIQuestionDataset>()
-    @State private var healthSnapshot: HealthKitSnapshot?
+    @State private var isPreparing = false
     @State private var requestDraft: AIRequestDraft?
     @State private var resultText = ""
     @State private var resultTier = AITier.journalOnly
@@ -280,7 +298,7 @@ struct AskAboutMyDataView: View {
     var body: some View {
         List {
             switch step {
-            case .question: questionSections
+            case .question: questionSections.disabled(isPreparing)
             case .privacyPreview:
                 if let requestDraft {
                     AIPrivacyPreviewView(
@@ -299,6 +317,7 @@ struct AskAboutMyDataView: View {
             if step != .question {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Back") { step = step == .result ? .privacyPreview : .question }
+                        .disabled(isContinuing)
                 }
             }
             ToolbarItemGroup(placement: .keyboard) {
@@ -306,8 +325,12 @@ struct AskAboutMyDataView: View {
                 Button("Done") { questionIsFocused = false }
             }
         }
-        .task {
-            healthSnapshot = await healthKit.reportSnapshot(in: combinedRange)
+        .onAppear { today = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
+        .task(id: isPreparing) {
+            guard isPreparing else { return }
+            await preparePreview()
+            isPreparing = false
         }
         .alert("Answer Unavailable", isPresented: showingError) {
             Button("OK") { errorMessage = nil }
@@ -317,43 +340,100 @@ struct AskAboutMyDataView: View {
     }
 
     @ViewBuilder private var questionSections: some View {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plan = trimmed.isEmpty ? nil : JournalQuestionParser.parse(trimmed, definitions: symptomDefinitions, today: today)
         Section("Question") {
             TextField("What would you like to know?", text: $question, axis: .vertical)
                 .lineLimit(3...6)
                 .focused($questionIsFocused)
+            if let plan {
+                NavigationLink {
+                    JournalAnswerView(question: trimmed, plan: plan)
+                } label: {
+                    Label(plan.intent == .medicationChange ? "Choose a medication change" : "Answer from my journal",
+                          systemImage: "iphone")
+                        .foregroundStyle(.tint)
+                }
+            }
+        }
+        if let plan {
+            Section {
+                Text(planExplanation(plan)).font(.subheadline).foregroundStyle(.secondary)
+            } header: {
+                Text("Calculated on this iPhone")
+            } footer: {
+                Text("Uses recorded ratings and dates without an AI request. It does not search the text of notes.")
+            }
+        }
+
+        if plan == nil {
+            analysisControls
         }
         Section("Examples") {
             ForEach([
-                "Has my sleep improved?",
-                "Are headaches more common after poor sleep?",
-                "Which symptoms are improving?",
+                "When did I first log dizziness?",
+                "Which days did I log brain fog in the last two weeks?",
+                "How have my headaches changed over the past three months?",
+                "Which symptoms did I record most frequently last month?",
                 "What changed after a dose change?",
+                "Has my sleep improved?",
+                "Which symptoms are improving?",
+                "Are headaches more common after poor sleep?",
                 "What should I mention at my PCP appointment?"
             ], id: \.self) { example in
-                Button(example) { question = example }
-                    .foregroundStyle(.primary)
-            }
-        }
-        Section {
-            Picker("Processing", selection: $processingPreferenceRaw) {
-                ForEach(AIProcessingPreference.allCases) { preference in
-                    Text(preference.label).tag(preference.rawValue)
+                Button(example) {
+                    questionIsFocused = false
+                    question = example
                 }
+                .foregroundStyle(.primary)
             }
-        } header: {
-            Text("Processing")
-        } footer: {
-            Text(processingPreference == .localOnly
-                 ? "Local Only uses the app's built-in journal analysis and does not use Apple Intelligence or a cloud service."
-                 : "Automatic chooses the most private available option that fits the request and never silently uses ChatGPT.")
         }
+        if plan != nil {
+            Section {
+                DisclosureGroup("Other analysis options") {
+                    analysisOptions
+                }
+            } footer: {
+                Text("The separate analysis uses 30-day summaries and relevant excerpts. Review the request before continuing.")
+            }
+        }
+    }
+
+    private func planExplanation(_ plan: JournalQuestionPlan) -> String {
+        if plan.intent == .medicationChange {
+            return "Select a logged start, stop or dose change to compare up to 30 complete days on each side."
+        }
+        let period = plan.range?.reportDatesText ?? "All recorded dates"
+        if plan.intent == .measureChange(.sleep) {
+            return period + " · Uses available Apple Health sleep readings and the preceding period."
+        }
+        let symptom = symptomDefinitions.first { $0.id == plan.symptomID }?.name
+        return [symptom, period].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private var analysisControls: some View {
         Section {
-            Button("Determine Relevant Data") { preparePreview() }
-                .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .frame(maxWidth: .infinity)
+            analysisOptions
+        } header: {
+            Text("Review for analysis")
         } footer: {
-            Text("The app selects and summarizes relevant local data for the last 30 days and the preceding 30 days. It does not send your entire database.")
+            Text("For other questions, review the selected summaries and excerpts before continuing. Summaries cover the last 30 days and the preceding 30 days. Relevant excerpts can come from older records.")
         }
+    }
+
+    @ViewBuilder private var analysisOptions: some View {
+        Picker("Processing", selection: $processingPreferenceRaw) {
+            ForEach(AIProcessingPreference.allCases) { preference in
+                Text(preference.label).tag(preference.rawValue)
+            }
+        }
+        Text(processingPreference == .localOnly
+             ? "Local Only uses the journal without Apple Intelligence or a cloud service."
+             : "Automatic chooses the most private available option that fits the request and never silently uses ChatGPT.")
+            .font(.footnote).foregroundStyle(.secondary)
+        Button(isPreparing ? "Preparing preview…" : "Determine Relevant Data") { isPreparing = true }
+            .disabled(question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder private var resultSections: some View {
@@ -361,6 +441,20 @@ struct AskAboutMyDataView: View {
         Section("Datasets Used") {
             ForEach(AIQuestionDataset.allCases.filter(selectedDatasets.contains)) {
                 Label($0.label, systemImage: "checkmark.circle.fill")
+            }
+        }
+        if let excerpts = requestDraft?.analysis?.relevantJournalExcerpts, !excerpts.isEmpty {
+            Section {
+                NavigationLink("Review supporting excerpts (\(excerpts.count))") {
+                    List(excerpts) { excerpt in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(excerpt.category).font(.headline)
+                            Text(excerpt.date.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(.secondary)
+                            Text(excerpt.text)
+                        }
+                    }
+                    .navigationTitle("Reviewed excerpts")
+                }
             }
         }
         if let resultPresentation {
@@ -387,10 +481,6 @@ struct AskAboutMyDataView: View {
     private var currentRange: StatisticsDateRange {
         StatisticsDateRange.thirtyDays(endingOn: .now)
     }
-    private var previousRange: StatisticsDateRange { currentRange.previousPeriod }
-    private var combinedRange: StatisticsDateRange {
-        StatisticsDateRange(start: previousRange.start, end: currentRange.end)
-    }
     private var periodLabel: String {
         "Last 30 days compared with the preceding 30 days"
     }
@@ -401,12 +491,6 @@ struct AskAboutMyDataView: View {
             medicationEvents: medicationEvents, journalEvents: journalEvents, reportMarkers: reportMarkers
         )
     }
-    private var currentReport: ReportData {
-        ReportDataEngine.generate(type: .complete, dateRange: currentRange, source: source, authorizedHealthKitSnapshot: healthSnapshot)
-    }
-    private var previousReport: ReportData {
-        ReportDataEngine.generate(type: .complete, dateRange: previousRange, source: source, authorizedHealthKitSnapshot: healthSnapshot)
-    }
     private var showingError: Binding<Bool> {
         Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })
     }
@@ -415,9 +499,25 @@ struct AskAboutMyDataView: View {
         AIProcessingPreference(rawValue: processingPreferenceRaw) ?? .automatic
     }
 
-    private func preparePreview() {
+    private func preparePreview() async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         selectedDatasets = AIQuestionRouter.datasets(for: trimmed)
+        let range = currentRange
+        var sleepHistory: QuestionSleepHistory?
+        if selectedDatasets.contains(.sleep) {
+            sleepHistory = await QuestionSleepHistory.load(current: range) { period in
+                await healthKit.sleepSnapshot(in: period)
+            }
+        }
+        guard !Task.isCancelled else { return }
+        let currentReport = ReportDataEngine.generate(
+            type: .complete, dateRange: range, source: source,
+            authorizedHealthKitSnapshot: sleepHistory?.current
+        )
+        let previousReport = ReportDataEngine.generate(
+            type: .complete, dateRange: range.previousPeriod, source: source,
+            authorizedHealthKitSnapshot: sleepHistory?.previous
+        )
         let symptomNames = symptomDefinitions.map(\.name)
         let journalRecords = LocalSemanticJournalRetriever.recordsSupportingNamedSymptoms(
             question: trimmed,
@@ -449,6 +549,7 @@ struct AskAboutMyDataView: View {
             )
         }
         let eventRecords = journalEvents.compactMap { event -> SemanticJournalRecord? in
+            guard !JournalEventCategory.isDedicatedRecord(event.category) else { return nil }
             guard let notes = event.notes,
                   !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             return SemanticJournalRecord(

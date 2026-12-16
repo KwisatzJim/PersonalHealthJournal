@@ -30,7 +30,7 @@ extension StatisticsDateRange {
     ) -> Self {
         // Daily symptom ratings use their check-in date. Empty journals start today.
         var earliest = today
-        for event in journalEvents {
+        for event in journalEvents where !JournalEventCategory.isDedicatedRecord(event.category) {
             if lifeEventsOnly && event.category == JournalEventCategory.originalHistoricalNote { continue }
             earliest = min(earliest, event.timestamp)
         }
@@ -230,7 +230,7 @@ struct ReportSourceData {
     }
 
     private static func journalItems(_ journalEvents: [JournalEvent]) -> [Event] {
-        journalEvents.map {
+        journalEvents.filter { !JournalEventCategory.isDedicatedRecord($0.category) }.map {
             Event(
                 id: $0.id,
                 date: $0.timestamp,

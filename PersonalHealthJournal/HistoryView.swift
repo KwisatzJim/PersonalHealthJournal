@@ -15,6 +15,8 @@ struct HistoryView: View {
         case symptoms = "Symptoms"
         case medications = "Medications"
         case events = "Life Events"
+        case assessments = "Assessments"
+        case questions = "Appointment Questions"
 
         var id: Self { self }
     }
@@ -259,7 +261,13 @@ struct HistoryView: View {
                 reportMarker: reportMarker(recordType: "medicationEvent", recordID: event.id)
             )
         case let .journalEvent(event):
-            JournalEventEditorView(event: event)
+            if AppointmentQuestion.matches(event.category) {
+                AppointmentQuestionEditor(event: event)
+            } else if ManualAssessmentKind.matches(event.category) {
+                ManualAssessmentEditor(event: event)
+            } else {
+                JournalEventEditorView(event: event)
+            }
         }
     }
 
@@ -290,6 +298,18 @@ struct HistoryView: View {
             reportMarker(recordType: "medicationEvent", recordID: event.id).map(modelContext.delete)
             modelContext.delete(event)
         case let .journalEvent(event):
+            if AppointmentQuestion.matches(event.category) {
+                defer { deletingItem = nil }
+                do { try AppointmentQuestion.delete(in: modelContext, eventID: event.id) }
+                catch { errorMessage = "The question could not be deleted. Please try again." }
+                return
+            }
+            if ManualAssessmentKind.matches(event.category) {
+                defer { deletingItem = nil }
+                do { try ManualAssessmentPersistence.delete(in: modelContext, eventID: event.id) }
+                catch { errorMessage = "The assessment could not be deleted. Please try again." }
+                return
+            }
             JournalEventPersistence.delete(event, from: modelContext)
         }
 
@@ -441,10 +461,20 @@ private struct HistoryItem: Identifiable {
     init(journalEvent: JournalEvent) {
         id = "journal-event-\(journalEvent.id)"
         timestamp = journalEvent.timestamp
-        title = JournalEventCategory.label(for: journalEvent.category)
+        if AppointmentQuestion.matches(journalEvent.category) {
+            title = "Appointment Question"
+            symbol = "questionmark.bubble"
+            category = .questions
+        } else if let assessment = ManualAssessmentKind(rawValue: journalEvent.category) {
+            title = assessment.label + " assessment"
+            symbol = "figure.walk"
+            category = .assessments
+        } else {
+            title = JournalEventCategory.label(for: journalEvent.category)
+            symbol = "calendar.badge.exclamationmark"
+            category = .events
+        }
         detail = journalEvent.notes
-        symbol = "calendar.badge.exclamationmark"
-        category = .events
         medicationName = nil
         isMarkedForReport = journalEvent.patientMarkedForReport
         record = .journalEvent(journalEvent)

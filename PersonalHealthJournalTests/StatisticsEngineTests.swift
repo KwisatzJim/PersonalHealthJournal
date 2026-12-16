@@ -293,6 +293,28 @@ final class StatisticsEngineTests: XCTestCase {
         XCTAssertTrue(mood.aggregates.allSatisfy { !$0.value.contains("journal") })
     }
 
+    @MainActor
+    func testSleepQuestionUsesSeparateExactPeriodsAndKeepsCoverageLabels() async {
+        let current = StatisticsDateRange.thirtyDays(endingOn: sleepDate(18, 0), calendar: calendar)
+        let history = await QuestionSleepHistory.load(current: current) { period in
+            let value = period == current ? "8 hr · 30 days" : "7 hr · 4 days (partial history)"
+            let metric = HealthMetricSummary(id: "sleep", section: "Sleep", label: "Average Sleep", value: value)
+            return HealthKitSnapshot(startDate: period.start, endDate: period.end, metrics: [metric])
+        }
+        let source = ReportSourceData(checkIns: [], symptoms: [], events: [])
+        func report(_ range: StatisticsDateRange, _ snapshot: HealthKitSnapshot?) -> ReportData {
+            ReportDataEngine.generate(
+                type: .complete, dateRange: range, source: source,
+                authorizedHealthKitSnapshot: snapshot, calendar: calendar
+            )
+        }
+        let payload = AIQuestionSummaryBuilder.payload(
+            question: "Has my sleep changed?", current: report(current, history.current),
+            previous: report(current.previousPeriod, history.previous), datasets: [.sleep], periodLabel: "Test"
+        )
+        XCTAssertEqual(payload.aggregates.map(\.value), ["8 hr · 30 days", "7 hr · 4 days (partial history)"])
+    }
+
     func testAIAnalysisWithPartiallyGrantedHealthKitPermissionUsesOnlyAvailableSummary() {
         let range = StatisticsDateRange.sevenDays(
             endingOn: date(year: 2026, month: 9, day: 11), calendar: calendar
@@ -1669,6 +1691,536 @@ final class StatisticsEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testSleepHistoryWindowUsesLocalEveningAcrossDaylightSavingChanges() throws {
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+
+        func localDate(month: Int, day: Int, hour: Int = 0) throws -> Date {
+            try XCTUnwrap(localCalendar.date(from: DateComponents(
+                year: 2026, month: month, day: day, hour: hour
+            )))
+        }
+
+        for (month, transitionDay, hours) in [(3, 8, 23.0), (11, 1, 25.0)] {
+            let dates = try StatisticsDateRange(
+                start: localDate(month: month, day: transitionDay),
+                end: localDate(month: month, day: transitionDay + 1)
+            )
+            let window = SleepHistory.window(for: dates, calendar: localCalendar)
+
+            XCTAssertEqual(window.start, try localDate(month: month, day: transitionDay - 1, hour: 18))
+            XCTAssertEqual(window.end, try localDate(month: month, day: transitionDay, hour: 18))
+            XCTAssertEqual(window.end.timeIntervalSince(window.start), hours * 3_600)
+        }
+    }
+
+    @MainActor
+    func testSleepCoverageAcrossSkippedMidnight() async throws {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        func day(_ number: Int) -> Date {
+            local.startOfDay(for: local.date(from: DateComponents(year: 2026, month: 9, day: number, hour: 12))!)
+        }
+        let range = StatisticsDateRange.lastDays(2, endingOn: day(7), calendar: local)
+        XCTAssertEqual(range.dayCount(calendar: local), 2)
+        XCTAssertEqual(range.previousPeriod(calendar: local), StatisticsDateRange(start: day(4), end: day(6)))
+        XCTAssertEqual(StatisticsDateRange.lastDays(1, endingOn: day(6), calendar: local).end, day(7))
+        let answer = await SleepQuestionAnswer.load(range: range, now: day(9), calendar: local) { period in
+            let values = period == range ? [day(6): 480.0, day(7): 480.0] : [day(4): 420.0, day(5): 420.0]
+            return HealthComparisonSeries(values: values, limited: false)
+        }
+        XCTAssertTrue(answer.summary.contains("60 min longer"))
+        XCTAssertTrue(answer.findings.allSatisfy { $0.detail.contains("2 of 2") })
+    }
+
+    func testPreviousPeriodPreservesCalendarDaysAcrossDaylightSavingChanges() throws {
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+
+        for (month, transitionDay) in [(3, 8), (11, 1)] {
+            let transitionStart = try XCTUnwrap(localCalendar.date(from: DateComponents(
+                year: 2026, month: month, day: transitionDay
+            )))
+            let nextDay = try XCTUnwrap(localCalendar.date(byAdding: .day, value: 1, to: transitionStart))
+            let secondNextDay = try XCTUnwrap(localCalendar.date(byAdding: .day, value: 2, to: transitionStart))
+            let beforeTransition = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -1, to: transitionStart))
+
+            let transitionRange = StatisticsDateRange(start: transitionStart, end: nextDay)
+            let followingRange = StatisticsDateRange(start: nextDay, end: secondNextDay)
+
+            XCTAssertEqual(
+                transitionRange.previousPeriod(calendar: localCalendar),
+                StatisticsDateRange(start: beforeTransition, end: transitionStart)
+            )
+            XCTAssertEqual(followingRange.previousPeriod(calendar: localCalendar), transitionRange)
+        }
+    }
+
+    @MainActor
+    func testSleepHistoryCountsOneOvernightRecordAndMergesOverlappingStages() {
+        let window = StatisticsDateRange(start: sleepDate(15, 18), end: sleepDate(16, 18))
+        let samples = [
+            sleepSample(.inBed, from: sleepDate(15, 21), to: sleepDate(16, 7)),
+            sleepSample(.asleepCore, from: sleepDate(15, 22), to: sleepDate(16, 1)),
+            sleepSample(.asleepDeep, from: sleepDate(16, 1), to: sleepDate(16, 3)),
+            sleepSample(.asleepREM, from: sleepDate(16, 3), to: sleepDate(16, 6)),
+            sleepSample(.asleepUnspecified, from: sleepDate(15, 22), to: sleepDate(16, 6)),
+            sleepSample(.asleepDeep, from: sleepDate(16, 1), to: sleepDate(16, 3)),
+            sleepSample(.awake, from: sleepDate(16, 6), to: sleepDate(16, 7))
+        ]
+
+        let result = SleepHistory(samples: Array(samples.reversed()), window: window, calendar: calendar)
+
+        XCTAssertEqual(result.dayCount, 1)
+        XCTAssertEqual(result.totalMinutes, 480)
+        XCTAssertEqual(result.averageMinutes, 480)
+        XCTAssertEqual(result.lastEnd, sleepDate(16, 6))
+    }
+
+    @MainActor
+    func testSleepHistoryAveragesOnlyRecordedNightsAndRoundsEachStageForEachNight() {
+        let window = StatisticsDateRange(start: sleepDate(15, 18), end: sleepDate(18, 18))
+        let firstStart = sleepDate(15, 23)
+        let firstEnd = firstStart.addingTimeInterval(30)
+        let lastStart = sleepDate(17, 23)
+        let lastEnd = lastStart.addingTimeInterval(90)
+        let samples = [
+            sleepSample(.asleepCore, from: firstStart, to: firstEnd),
+            sleepSample(.asleepDeep, from: firstEnd, to: firstEnd.addingTimeInterval(30)),
+            sleepSample(.asleepCore, from: lastStart, to: lastEnd)
+        ]
+
+        let result = SleepHistory(samples: samples, window: window, calendar: calendar)
+
+        XCTAssertEqual(result.dayCount, 2)
+        XCTAssertEqual(result.totalMinutes, 4)
+        XCTAssertEqual(result.averageMinutes, 2)
+        XCTAssertEqual(result.lastEnd, lastEnd)
+    }
+
+    @MainActor
+    func testSleepHistoryClipsIntervalsToTheReadableWindow() throws {
+        let requested = StatisticsDateRange(start: sleepDate(15, 18), end: sleepDate(16, 18))
+        let window = try XCTUnwrap(HealthHistory.window(for: requested, earliest: sleepDate(16, 1)))
+        let samples = [
+            sleepSample(.asleepCore, from: sleepDate(15, 22), to: sleepDate(16, 6)),
+            sleepSample(.asleepDeep, from: sleepDate(16, 17), to: sleepDate(16, 20)),
+            sleepSample(.asleepCore, from: sleepDate(15, 20), to: window.start),
+            sleepSample(.asleepREM, from: window.end, to: sleepDate(16, 21))
+        ]
+
+        let result = SleepHistory(samples: samples, window: window, calendar: calendar)
+
+        XCTAssertEqual(result.dayCount, 1)
+        XCTAssertEqual(result.totalMinutes, 360)
+        XCTAssertEqual(result.lastEnd, window.end)
+    }
+
+    @MainActor
+    func testSleepHistoryKeepsMissingAsleepDataMissing() {
+        let window = StatisticsDateRange(start: sleepDate(15, 18), end: sleepDate(16, 18))
+        let samples = [
+            sleepSample(.inBed, from: sleepDate(15, 21), to: sleepDate(16, 6)),
+            sleepSample(.awake, from: sleepDate(16, 5), to: sleepDate(16, 6))
+        ]
+
+        let result = SleepHistory(samples: samples, window: window, calendar: calendar)
+
+        XCTAssertEqual(result.dayCount, 0)
+        XCTAssertEqual(result.totalMinutes, 0)
+        XCTAssertNil(result.averageMinutes)
+        XCTAssertNil(result.lastEnd)
+    }
+
+    @MainActor
+    func testHealthHistoryClampsReadWindowAndExcludesUnreachablePeriods() {
+        let range = StatisticsDateRange(start: sleepDate(15, 0), end: sleepDate(18, 0))
+        let earliest = sleepDate(16, 12)
+
+        XCTAssertEqual(HealthHistory.window(for: range, earliest: nil), range)
+        XCTAssertEqual(HealthHistory.window(for: range, earliest: sleepDate(14, 0)), range)
+        XCTAssertEqual(HealthHistory.window(for: range, earliest: range.start), range)
+        XCTAssertEqual(
+            HealthHistory.window(for: range, earliest: earliest),
+            StatisticsDateRange(start: earliest, end: range.end)
+        )
+        XCTAssertNil(HealthHistory.window(for: range, earliest: range.end))
+        XCTAssertNil(HealthHistory.window(for: range, earliest: sleepDate(19, 0)))
+    }
+
+    @MainActor
+    func testHealthHistoryKeepsOnlyFullyReadableCalendarDays() {
+        for hour in [0, 18] {
+            let range = StatisticsDateRange(start: sleepDate(15, hour), end: sleepDate(18, hour))
+            let boundary = sleepDate(16, hour)
+
+            XCTAssertEqual(HealthHistory.completeDays(for: range, earliest: nil, calendar: calendar), range)
+            XCTAssertEqual(
+                HealthHistory.completeDays(for: range, earliest: boundary, calendar: calendar),
+                StatisticsDateRange(start: boundary, end: range.end)
+            )
+            XCTAssertEqual(
+                HealthHistory.completeDays(
+                    for: range, earliest: boundary.addingTimeInterval(0.5), calendar: calendar
+                ),
+                StatisticsDateRange(start: sleepDate(17, hour), end: range.end)
+            )
+            XCTAssertNil(HealthHistory.completeDays(
+                for: range, earliest: sleepDate(17, hour).addingTimeInterval(1), calendar: calendar
+            ))
+        }
+    }
+
+    @MainActor
+    func testHealthHistoryLookupFailureIsDifferentFromEmptyBounds() async throws {
+        let failed = await HealthHistory.load { throw CocoaError(.fileReadUnknown) }
+        XCTAssertNil(failed)
+        let empty = await HealthHistory.load { [:] }
+        XCTAssertTrue(try XCTUnwrap(empty).bounds.isEmpty)
+    }
+
+    @MainActor
+    func testHealthHistoryChecksEachMetricAndPeriodIndependently() async {
+        let steps = HKQuantityType(.stepCount)
+        let heart = HKQuantityType(.restingHeartRate)
+        let range = StatisticsDateRange(start: sleepDate(15, 0), end: sleepDate(18, 0))
+        let history = HealthHistory(bounds: [steps: sleepDate(15, 12)])
+        let current = await history.value(for: steps, in: range, daily: true) { allowed in
+            XCTAssertEqual(allowed.start, self.sleepDate(16, 0))
+            return "500"
+        }
+        let previous = await history.value(for: steps, in: range.previousPeriod, daily: true) { _ in
+            XCTFail("Unavailable periods must skip the sample query")
+            return "0"
+        }
+        let other = await history.value(for: heart, in: range) { allowed in
+            XCTAssertEqual(allowed, range)
+            return "60 bpm"
+        }
+        XCTAssertEqual(current, "500 (partial history)")
+        XCTAssertNil(previous)
+        XCTAssertEqual(other, "60 bpm")
+    }
+
+    @MainActor
+    func testHealthHistoryLabelsPartialValuesAndPreservesMissingData() {
+        let data = HealthDataAvailability(id: "sleepDays", label: "Sleep", count: 7, unit: .days, limited: true)
+        XCTAssertEqual(data.valueText, "7 days (partial history)")
+        XCTAssertEqual(HealthHistory.annotate("0 min", limited: true), "0 min (partial history)")
+        XCTAssertEqual(HealthHistory.annotate("72 bpm", limited: false), "72 bpm")
+        XCTAssertNil(HealthHistory.annotate(nil, limited: true))
+        XCTAssertNil(HealthHistory.annotate(nil, limited: false))
+    }
+
+    @MainActor
+    func testWeeklyHealthUsesWakeDateAndWeightsEachHeartRateDayOnce() throws {
+        let sleep = SleepHistory(
+            samples: [sleepSample(.asleepCore, from: sleepDate(15, 22), to: sleepDate(16, 6))],
+            window: .init(start: sleepDate(14, 18), end: sleepDate(18, 18)), calendar: calendar
+        )
+        let health = WeeklyHealth.summarize(
+            sleep: sleep, restingHeartRate: [
+                .init(date: sleepDate(17, 8), beatsPerMinute: 80),
+                .init(date: sleepDate(16, 9), beatsPerMinute: 50),
+                .init(date: sleepDate(16, 11), beatsPerMinute: 70)
+            ], sleepLimited: true, restingHeartRateLimited: false, calendar: calendar
+        )
+        let nights = try XCTUnwrap(health.metrics.first { $0.id == "sleep" })
+        XCTAssertTrue(nights.limited)
+        XCTAssertEqual(nights.days.map(\.date), [sleepDate(16, 0)])
+        XCTAssertEqual(nights.value, "8 hr 0 min")
+        let heart = try XCTUnwrap(health.metrics.first { $0.id == "restingHR" })
+        XCTAssertFalse(heart.limited)
+        XCTAssertEqual(heart.days.map(\.date), [sleepDate(16, 0), sleepDate(17, 0)])
+        XCTAssertEqual(heart.value, 70.0.formatted(.number.precision(.fractionLength(1))) + " bpm")
+    }
+
+    func testWeeklyComparisonNeedsTwoFullWeeksOfTheSameMeasurement() throws {
+        func readings(_ count: Int, limited: Bool = false, offset: Int = 0) -> WeeklyHealth {
+            let samples = (0..<count).map { index in
+                WeeklyHealth.DatedHeartRate(date: sleepDate(8 + offset + index, 8), beatsPerMinute: 65)
+            }
+            return WeeklyHealth.summarize(
+                sleep: nil, restingHeartRate: samples, sleepLimited: false,
+                restingHeartRateLimited: limited, calendar: calendar
+            )
+        }
+        XCTAssertTrue(readings(0).metrics.isEmpty)
+        let current = try XCTUnwrap(readings(7, offset: 7).metrics.first)
+        XCTAssertNotNil(current.comparablePrevious(in: readings(7)))
+        XCTAssertNil(current.comparablePrevious(in: readings(6)))
+        XCTAssertNil(current.comparablePrevious(in: readings(7, limited: true)))
+        XCTAssertNil(readings(6, offset: 7).metrics.first?.comparablePrevious(in: readings(7)))
+        XCTAssertNil(readings(7, limited: true, offset: 7).metrics.first?.comparablePrevious(in: readings(7)))
+    }
+
+    @MainActor
+    func testExpandedHealthMetricsUseExpectedHealthKitTypesAndUnits() {
+        let rate = HKUnit.count().unitDivided(by: .minute())
+        let oxygenPerKilogramMinute = HKUnit.literUnit(with: .milli)
+            .unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .minute()))
+        let expected: [(ExpandedMetric, HKQuantityTypeIdentifier, HKUnit)] = [
+            (.steadiness, .appleWalkingSteadiness, .percent()),
+            (.falls, .numberOfTimesFallen, .count()),
+            (.walkDistance, .sixMinuteWalkTestDistance, .meter()),
+            (.cardioFitness, .vo2Max, oxygenPerKilogramMinute),
+            (.recovery, .heartRateRecoveryOneMinute, rate)
+        ]
+
+        XCTAssertEqual(Set(ExpandedMetric.allCases), Set(expected.map { $0.0 }))
+        for (metric, identifier, unit) in expected {
+            XCTAssertEqual(metric.type.identifier, identifier.rawValue)
+            XCTAssertEqual(metric.unit, unit)
+        }
+    }
+
+    @MainActor
+    func testExpandedHealthFormatsMeasurementsInTheirDisplayUnits() {
+        let decimal = { (value: Double) in value.formatted(.number.precision(.fractionLength(0...1))) }
+
+        XCTAssertEqual(ExpandedMetric.steadiness.format(0.835), decimal(83.5) + "%")
+        XCTAssertEqual(ExpandedMetric.walkDistance.format(432.5), decimal(432.5) + " m")
+        XCTAssertEqual(ExpandedMetric.cardioFitness.format(34.5), decimal(34.5) + " mL/kg/min")
+        XCTAssertEqual(ExpandedMetric.recovery.format(18.5), decimal(18.5) + " bpm")
+        XCTAssertEqual(ExpandedMetric.falls.format(1), "1 fall")
+        XCTAssertEqual(ExpandedMetric.falls.format(2), "2 falls")
+    }
+
+    @MainActor
+    func testExpandedFallsShowDistinctDatedSamplesWithoutAddingThemTogether() {
+        let start = date(year: 2026, month: 9, day: 15)
+        let end = date(year: 2026, month: 9, day: 19)
+        let first = expandedSample(.numberOfTimesFallen, unit: .count(), value: 1, start: start)
+        let laterDate = date(year: 2026, month: 9, day: 17, hour: 12)
+        let later = expandedSample(.numberOfTimesFallen, unit: .count(), value: 2, start: laterDate)
+        let steps = expandedSample(.stepCount, unit: .count(), value: 3, start: laterDate)
+        let history = ExpandedHistory.from(
+            samples: [first, later, later, steps], metric: .falls,
+            range: .init(start: start, end: end), now: end
+        )
+
+        XCTAssertFalse(history.limited)
+        XCTAssertEqual(history.readings.map(\.id), [later.uuid, first.uuid])
+        XCTAssertEqual(history.readings.map(\.date), [laterDate, start])
+        XCTAssertEqual(history.readings.map(\.value), ["2 falls", "1 fall"])
+    }
+
+    @MainActor
+    func testExpandedHistoryHonorsSampleStartCutoffExclusiveEndAndInclusiveNow() {
+        let start = date(year: 2026, month: 9, day: 15)
+        let cutoff = date(year: 2026, month: 9, day: 16, hour: 12)
+        let now = date(year: 2026, month: 9, day: 18, hour: 12)
+        let end = date(year: 2026, month: 9, day: 19)
+        let range = StatisticsDateRange(start: start, end: end)
+        let overlapping = expandedSample(
+            .sixMinuteWalkTestDistance, unit: .meter(), value: 230,
+            start: cutoff.addingTimeInterval(-60), end: cutoff.addingTimeInterval(60)
+        )
+        let beginning = expandedSample(.sixMinuteWalkTestDistance, unit: .meter(), value: 300, start: cutoff)
+        let current = expandedSample(.sixMinuteWalkTestDistance, unit: .meter(), value: 400, start: now)
+        let future = expandedSample(
+            .sixMinuteWalkTestDistance, unit: .meter(), value: 500, start: now.addingTimeInterval(60)
+        )
+        let atEnd = expandedSample(.sixMinuteWalkTestDistance, unit: .meter(), value: 600, start: end)
+
+        let history = ExpandedHistory.from(
+            samples: [future, beginning, overlapping, current, atEnd], metric: .walkDistance,
+            range: range, earliest: cutoff, now: now
+        )
+        XCTAssertTrue(history.limited)
+        XCTAssertEqual(history.readings.map(\.date), [now, cutoff])
+
+        let past = ExpandedHistory.from(
+            samples: [current, atEnd], metric: .walkDistance,
+            range: range, earliest: start, now: end
+        )
+        XCTAssertFalse(past.limited)
+        XCTAssertEqual(past.readings.map(\.date), [now])
+    }
+
+    @MainActor
+    func testExpandedHistoryKeepsMissingMeasurementsEmptyWithAndWithoutHistoryLimits() {
+        let start = date(year: 2026, month: 9, day: 15)
+        let end = date(year: 2026, month: 9, day: 19)
+        let range = StatisticsDateRange(start: start, end: end)
+        let sample = expandedSample(.vo2Max, unit: ExpandedMetric.cardioFitness.unit, value: 35, start: start)
+
+        let empty = ExpandedHistory.from(samples: [], metric: .cardioFitness, range: range, now: end)
+        XCTAssertFalse(empty.limited)
+        XCTAssertTrue(empty.readings.isEmpty)
+
+        let inaccessible = ExpandedHistory.from(
+            samples: [sample], metric: .cardioFitness, range: range, earliest: end, now: end
+        )
+        XCTAssertTrue(inaccessible.limited)
+        XCTAssertTrue(inaccessible.readings.isEmpty)
+    }
+
+    @MainActor
+    func testComparisonHealthUsesDayAveragesAndKeepsMissingDaysAbsent() throws {
+        let range = StatisticsDateRange(start: sleepDate(15, 0), end: sleepDate(19, 0))
+        let readings = [
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 0.5, start: range.start),
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 0.75, start: sleepDate(15, 16)),
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 0.25, start: sleepDate(17, 12)),
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 1, start: range.end),
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 1, start: sleepDate(14, 23)),
+            expandedSample(.stepCount, unit: .count(), value: 300, start: sleepDate(16, 12))
+        ]
+
+        let days = HealthComparisonSeries.dailyAverages(
+            samples: readings, metric: .walkingSteadiness, in: range, calendar: calendar
+        )
+
+        XCTAssertEqual(Set(days.keys), Set([sleepDate(15, 0), sleepDate(17, 0)]))
+        XCTAssertEqual(try XCTUnwrap(days[sleepDate(15, 0)]), 62.5, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(days[sleepDate(17, 0)]), 25, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testComparisonUsesOnlyTheCompletionDayOfAnIntervalReading() {
+        let range = StatisticsDateRange(start: sleepDate(15, 0), end: sleepDate(19, 0))
+        let samples = [
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 0.5,
+                           start: sleepDate(10, 9), end: sleepDate(17, 9)),
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 0.75,
+                           start: sleepDate(16, 9), end: sleepDate(23, 9)),
+            expandedSample(.appleWalkingSteadiness, unit: .percent(), value: 0.25,
+                           start: sleepDate(18, 8), end: range.end)
+        ]
+        let days = HealthComparisonSeries.dailyAverages(
+            samples: samples, metric: .walkingSteadiness, in: range, calendar: calendar
+        )
+        XCTAssertEqual(days, [sleepDate(17, 0): 50])
+        let limited = HealthComparisonSeries.dailyAverages(
+            samples: samples, metric: .walkingSteadiness, in: range, earliest: range.start, calendar: calendar
+        )
+        XCTAssertTrue(limited.isEmpty)
+    }
+
+    @MainActor
+    func testComparisonHealthOmitsDaysWhichHistoryAccessCutsInHalf() {
+        let range = StatisticsDateRange(start: sleepDate(15, 0), end: sleepDate(19, 0))
+        let remaining = StatisticsDateRange(start: sleepDate(17, 0), end: range.end)
+        let partial = HealthComparisonSeries.window(
+            for: .steps, in: range, earliest: sleepDate(16, 12), calendar: calendar
+        )
+        let fullyUnavailable = HealthComparisonSeries.window(
+            for: .restingHeartRate, in: range, earliest: range.end, calendar: calendar
+        )
+        let complete = HealthComparisonSeries.window(
+            for: .walkingSpeed, in: range, earliest: range.start, calendar: calendar
+        )
+
+        XCTAssertEqual(partial, remaining)
+        XCTAssertNil(fullyUnavailable)
+        XCTAssertEqual(complete, range)
+    }
+
+    @MainActor
+    func testComparisonSleepUsesPriorEveningAndStopsCountingAtNoon() throws {
+        let range = StatisticsDateRange(start: sleepDate(15, 0), end: sleepDate(19, 0))
+        let window = try XCTUnwrap(HealthComparisonSeries.window(
+            for: .sleep, in: range, earliest: sleepDate(14, 18), calendar: calendar
+        ))
+        XCTAssertEqual(window, StatisticsDateRange(start: sleepDate(14, 18), end: sleepDate(18, 18)))
+        let clippedWindow = HealthComparisonSeries.window(
+            for: .sleep, in: range, earliest: sleepDate(14, 23), calendar: calendar
+        )
+        XCTAssertEqual(clippedWindow?.start, sleepDate(15, 18))
+
+        let sleep = HealthComparisonSeries.priorNightSleep(samples: [
+            sleepSample(.asleepUnspecified, from: sleepDate(14, 23), to: sleepDate(15, 6)),
+            sleepSample(.asleepCore, from: sleepDate(15, 0), to: sleepDate(15, 4)),
+            sleepSample(.awake, from: sleepDate(15, 7), to: sleepDate(15, 8)),
+            sleepSample(.asleepCore, from: sleepDate(15, 11), to: sleepDate(15, 13)),
+            sleepSample(.asleepCore, from: sleepDate(16, 13), to: sleepDate(16, 16)),
+            sleepSample(.asleepDeep, from: sleepDate(16, 22), to: sleepDate(17, 6))
+        ], in: window, calendar: calendar)
+
+        XCTAssertEqual(sleep, [sleepDate(15, 0): 480, sleepDate(17, 0): 480])
+    }
+
+    private func expandedSample(
+        _ identifier: HKQuantityTypeIdentifier,
+        unit: HKUnit,
+        value: Double,
+        start: Date,
+        end: Date? = nil
+    ) -> HKQuantitySample {
+        HKQuantitySample(
+            type: HKQuantityType(identifier), quantity: HKQuantity(unit: unit, doubleValue: value),
+            start: start, end: end ?? start, metadata: nil
+        )
+    }
+
+    @MainActor
+    func testRecoveryHealthKeepsFailuresAndPermissionLimitsSeparate() async {
+        let periods = RecoveryPeriods(days: 1, endingBefore: sleepDate(18, 0), calendar: calendar)
+        let limited = await RecoveryHealth.load(periods: periods, calendar: calendar) { range in
+            let recent = range == periods.current
+            return HealthComparisonSeries(values: [range.start: recent ? 2 : 1], limited: !recent)
+        }
+        XCTAssertEqual(limited.current, .available)
+        XCTAssertEqual(limited.previous, .limited)
+        XCTAssertNil(RecoveryHealth.change(for: limited.series, current: limited.current, previous: limited.previous))
+        let partial = await RecoveryHealth.load(periods: periods, calendar: calendar) { range in
+            if range == periods.previous { throw HealthComparisonError.unavailable }
+            return HealthComparisonSeries(values: [range.start: 2.4, periods.previous.start: 1.8], limited: false)
+        }
+        XCTAssertEqual(partial.series.currentMean, 2.4)
+        XCTAssertEqual(partial.previous, .unavailable)
+        XCTAssertNil(partial.series.previousMean)
+        XCTAssertNil(partial.series.change)
+    }
+
+    @MainActor
+    func testRecoveryEmptyPeriodsKeepSeparateHealthStatuses() async {
+        let periods = RecoveryPeriods(days: 7, endingBefore: sleepDate(18, 0), calendar: calendar)
+        let empty = await RecoveryHealth.load(periods: periods, calendar: calendar) { range in
+            HealthComparisonSeries(values: [:], limited: range == periods.previous)
+        }
+        XCTAssertTrue(empty.series.current.isEmpty && empty.series.previous.isEmpty)
+        XCTAssertEqual(empty.current.emptyLabel, "No data")
+        XCTAssertEqual(empty.previous.emptyLabel, "Limited history")
+        XCTAssertEqual(RecoveryHealth.Coverage(nil).emptyLabel, "Unavailable")
+    }
+
+    @MainActor
+    func testRecoveryIncludesAfternoonSleepWithoutChangingPriorNightComparisons() {
+        let samples = [
+            sleepSample(.asleepCore, from: sleepDate(15, 22), to: sleepDate(16, 6)),
+            sleepSample(.asleepUnspecified, from: sleepDate(16, 14), to: sleepDate(16, 15)),
+            sleepSample(.asleepDeep, from: sleepDate(16, 14), to: sleepDate(16, 15))
+        ]
+        let window = StatisticsDateRange(start: sleepDate(15, 18), end: sleepDate(16, 18))
+        let recovery = HealthComparisonSeries.sleepValues(
+            samples: samples, in: window, priorNightOnly: false, calendar: calendar
+        )
+        XCTAssertEqual(recovery, [sleepDate(16, 0): 540])
+        let comparison = HealthComparisonSeries.priorNightSleep(samples: samples, in: window, calendar: calendar)
+        XCTAssertEqual(comparison, [sleepDate(16, 0): 480])
+    }
+
+    private func sleepDate(_ day: Int, _ hour: Int) -> Date {
+        date(year: 2026, month: 9, day: day, hour: hour)
+    }
+
+    private func sleepSample(
+        _ stage: HKCategoryValueSleepAnalysis,
+        from start: Date,
+        to end: Date
+    ) -> HKCategorySample {
+        HKCategorySample(
+            type: HKCategoryType(.sleepAnalysis),
+            value: stage.rawValue,
+            start: start,
+            end: end,
+            metadata: nil
+        )
+    }
+
+    @MainActor
     func testOverallMoodMapsExplicitlyToStateOfMindValence() {
         XCTAssertEqual(HealthKitService.stateOfMindValence(for: 1), -1)
         XCTAssertEqual(HealthKitService.stateOfMindValence(for: 2), -0.5)
@@ -2026,6 +2578,538 @@ final class StatisticsEngineTests: XCTestCase {
             "\(changeTime.formatted(date: .abbreviated, time: .shortened)) · Update",
             "\(checkInDate.formatted(date: .abbreviated, time: .omitted)) · Daily Check-In"
         ])
+    }
+
+    func testWeeklyInsightsWeeksUseCompletedCalendarDaysAcrossDaylightSaving() throws {
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+
+        for (month, endingDay, expectedHours) in [(3, 11, 167.0), (11, 4, 169.0)] {
+            let now = try XCTUnwrap(localCalendar.date(from: DateComponents(
+                year: 2026, month: month, day: endingDay, hour: 16
+            )))
+            let today = localCalendar.startOfDay(for: now)
+            let oneWeekAgo = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -7, to: today))
+            let twoWeeksAgo = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -14, to: today))
+            let weeks = WeeklyInsights.weeks(endingBefore: now, calendar: localCalendar)
+
+            XCTAssertEqual(weeks.current, .init(start: oneWeekAgo, end: today))
+            XCTAssertEqual(weeks.previous, .init(start: twoWeeksAgo, end: oneWeekAgo))
+            XCTAssertEqual(weeks.current.end.timeIntervalSince(weeks.current.start), expectedHours * 3_600)
+            XCTAssertFalse(weeks.current.contains(now))
+            XCTAssertFalse(weeks.previous.contains(weeks.current.start))
+        }
+    }
+
+    func testWeeklyInsightsRestoresMidnightBeforeALocalClockJumpAtMidnight() throws {
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Sao_Paulo"))
+        let now = try XCTUnwrap(localCalendar.date(from: DateComponents(year: 2018, month: 11, day: 11, hour: 12)))
+        let weeks = WeeklyInsights.weeks(endingBefore: now, calendar: localCalendar)
+
+        XCTAssertEqual(
+            localCalendar.dateComponents([.month, .day, .hour], from: weeks.current.start),
+            DateComponents(month: 11, day: 4, hour: 1)
+        )
+        XCTAssertEqual(
+            localCalendar.dateComponents([.month, .day, .hour], from: weeks.previous.start),
+            DateComponents(month: 10, day: 28, hour: 0)
+        )
+        XCTAssertEqual(weeks.previous.end, weeks.current.start)
+    }
+
+    @MainActor
+    func testWeeklyInsightsCountsDistinctSymptomDaysAndKeepsEachSupportingEntry() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let week = WeeklyInsights.weeks(endingBefore: sleepDate(15, 12), calendar: calendar).current
+        let headache = SymptomDefinition(
+            name: "Synthetic Headache", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        let nausea = SymptomDefinition(
+            name: "Synthetic Nausea", category: "General Physical", isBuiltIn: false, sortOrder: 1
+        )
+        let legacy = SymptomEpisode(
+            symptomDefinitionID: headache.id, startDate: sleepDate(7, 8), endDate: sleepDate(10, 18)
+        )
+        let legacyInitial = SymptomChange(episodeID: legacy.id, timestamp: legacy.startDate, severity: 2)
+        let legacyUpdate = SymptomChange(episodeID: legacy.id, timestamp: week.start, severity: 3)
+        let todayUpdate = SymptomChange(episodeID: legacy.id, timestamp: week.end, severity: 3)
+        let first = SymptomEntryPersistence.create(
+            in: context, symptomID: headache.id, timestamp: sleepDate(8, 11), severity: 1
+        )
+        let repeated = SymptomEntryPersistence.create(
+            in: context, symptomID: headache.id, timestamp: sleepDate(8, 17), severity: 2
+        )
+        let checkIn = DailyCheckIn(entryDate: sleepDate(10, 9), notes: "Synthetic general check-in note")
+        let zeroCheckIn = DailyCheckIn(entryDate: sleepDate(11, 7))
+        let dailyHeadache = DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: headache.id, severity: 3)
+        let dailyNausea = DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: nausea.id, severity: 1)
+        let zeroNausea = DailySymptomObservation(checkInID: zeroCheckIn.id, symptomDefinitionID: nausea.id, severity: 0)
+
+        let summary = WeeklyInsights(
+            range: week, definitions: [nausea, headache], episodes: [repeated, legacy, first],
+            changes: [legacyInitial, legacyUpdate, todayUpdate] + (try context.fetch(FetchDescriptor<SymptomChange>())),
+            checkIns: [zeroCheckIn, checkIn], observations: [dailyHeadache, dailyNausea, zeroNausea],
+            medicationEvents: [], calendar: calendar
+        )
+
+        XCTAssertEqual(summary.range, week)
+        XCTAssertEqual(summary.symptomDays, 2)
+        XCTAssertEqual(summary.symptoms.map(\.id), [headache.id, nausea.id])
+        let headacheSummary = try XCTUnwrap(summary.symptoms.first)
+        XCTAssertEqual(headacheSummary.days, 2)
+        XCTAssertEqual(headacheSummary.averageSeverity, 2.25)
+        XCTAssertEqual(headacheSummary.ratingCount, 4)
+        XCTAssertEqual(headacheSummary.entries.map(\.source), [.update, .log, .log, .checkIn])
+        XCTAssertEqual(headacheSummary.entries.map(\.id), [
+            "update-\(legacyUpdate.id)", "log-\(first.id)", "log-\(repeated.id)", "daily-\(dailyHeadache.id)"
+        ])
+        XCTAssertNil(headacheSummary.entries.last?.notes)
+        let nauseaSummary = try XCTUnwrap(summary.symptoms.last)
+        XCTAssertEqual(nauseaSummary.days, 1)
+        XCTAssertEqual(nauseaSummary.entries.map(\.id), ["daily-\(dailyNausea.id)"])
+    }
+
+    func testWeeklyInsightsKeepsUnratedLogsWithoutInferringSymptomDuration() throws {
+        let week = WeeklyInsights.weeks(endingBefore: sleepDate(15, 12), calendar: calendar).current
+        let symptom = SymptomDefinition(
+            name: "Synthetic Dizziness", category: "General Physical", isBuiltIn: false, sortOrder: 0
+        )
+        let earlier = SymptomEpisode(symptomDefinitionID: symptom.id, startDate: sleepDate(7, 8))
+        let unrated = SymptomEpisode(symptomDefinitionID: symptom.id, startDate: sleepDate(9, 8))
+
+        let summary = WeeklyInsights(
+            range: week, definitions: [symptom], episodes: [earlier, unrated],
+            changes: [SymptomChange(episodeID: earlier.id, timestamp: earlier.startDate, severity: 3)],
+            checkIns: [], observations: [], medicationEvents: [], calendar: calendar
+        )
+        let recorded = try XCTUnwrap(summary.symptoms.first)
+        XCTAssertEqual(summary.symptomDays, 1)
+        XCTAssertEqual(recorded.days, 1)
+        XCTAssertNil(recorded.averageSeverity)
+        XCTAssertEqual(recorded.ratingCount, 0)
+        XCTAssertEqual(recorded.entries.map(\.id), ["log-\(unrated.id)"])
+        XCTAssertNil(recorded.entries.first?.severity)
+    }
+
+    func testWeeklyInsightsUsesRatedCheckInDaysForMentalEffort() {
+        let week = WeeklyInsights.weeks(endingBefore: sleepDate(15, 12), calendar: calendar).current
+        func checkIn(day: Int, hour: Int = 12, rating: Int?) -> DailyCheckIn {
+            let checkIn = DailyCheckIn(entryDate: sleepDate(day, hour))
+            checkIn.mentalEffortTolerance = rating
+            return checkIn
+        }
+        let normal = checkIn(day: 8, rating: 0)
+        let absent = checkIn(day: 9, rating: nil)
+        let someDifficulty = checkIn(day: 10, rating: 1)
+        let significant = checkIn(day: 11, hour: 9, rating: 2)
+        let sameDayStopped = checkIn(day: 11, hour: 17, rating: 3)
+        let stopped = checkIn(day: 14, rating: 3)
+        let today = checkIn(day: 15, hour: 0, rating: 3)
+        let previous = checkIn(day: 7, rating: 3)
+        let summary = WeeklyInsights(
+            range: week, definitions: [], episodes: [], changes: [],
+            checkIns: [stopped, sameDayStopped, today, previous, absent, someDifficulty, significant, normal],
+            observations: [], medicationEvents: [], calendar: calendar
+        )
+
+        XCTAssertEqual(Set(summary.mentalEffort.map(\.id)), Set([
+            normal.id, someDifficulty.id, significant.id, sameDayStopped.id, stopped.id
+        ]))
+        XCTAssertEqual(summary.difficultDays, 2)
+        XCTAssertEqual(summary.symptomDays, 0)
+        XCTAssertTrue(summary.symptoms.isEmpty)
+    }
+
+    func testWeeklyInsightsIncludesOnlyExplicitMedicationChangesInTheWeek() {
+        let week = WeeklyInsights.weeks(endingBefore: sleepDate(15, 12), calendar: calendar).current
+        let medication = Medication(name: "Synthetic Medication")
+        func event(_ type: String, day: Int, hour: Int = 12) -> MedicationEvent {
+            MedicationEvent(medicationID: medication.id, eventType: type, timestamp: sleepDate(day, hour))
+        }
+        let started = event("medicationStarted", day: 8, hour: 0)
+        let changed = event("doseChanged", day: 11)
+        let stopped = event("medicationStopped", day: 14, hour: 23)
+        let otherEvents = [
+            event("missedDose", day: 8), event("lateDose", day: 9), event("prnDose", day: 10),
+            event("suspectedSideEffect", day: 11), event("doseChanged", day: 7),
+            event("medicationStopped", day: 15, hour: 0)
+        ]
+        let summary = WeeklyInsights(
+            range: week, definitions: [], episodes: [], changes: [], checkIns: [],
+            observations: [], medicationEvents: [stopped, started, changed] + otherEvents, calendar: calendar
+        )
+
+        XCTAssertEqual(Set(summary.medicationChanges.map(\.id)), Set([started.id, changed.id, stopped.id]))
+        XCTAssertTrue(summary.mentalEffort.isEmpty)
+        XCTAssertEqual(summary.difficultDays, 0)
+    }
+
+    @MainActor
+    func testHealthComparisonPairsOnlyRecordedDaysAndRetainsExplicitZero() throws {
+        let symptom = SymptomDefinition(name: "Synthetic Headache", category: "Physical", isBuiltIn: false, sortOrder: 0)
+        let range = StatisticsDateRange(start: sleepDate(8, 0), end: sleepDate(15, 0))
+        let zero = DailyCheckIn(entryDate: sleepDate(8, 12))
+        let positive = DailyCheckIn(entryDate: sleepDate(10, 12))
+        let missingHealth = DailyCheckIn(entryDate: sleepDate(12, 12))
+        let outside = DailyCheckIn(entryDate: range.end)
+        let observations = [
+            DailySymptomObservation(checkInID: zero.id, symptomDefinitionID: symptom.id, severity: 0),
+            DailySymptomObservation(checkInID: positive.id, symptomDefinitionID: symptom.id, severity: 3),
+            DailySymptomObservation(checkInID: missingHealth.id, symptomDefinitionID: symptom.id, severity: 1),
+            DailySymptomObservation(checkInID: outside.id, symptomDefinitionID: symptom.id, severity: 2)
+        ]
+        let healthValues: [Date: Double] = [
+            range.start: 0,
+            sleepDate(9, 0): 1_000,
+            sleepDate(10, 0): 2_000,
+            range.end: 3_000
+        ]
+
+        let result = ComparisonEngine(
+            outcome: .symptom(symptom.id), factor: .health(.steps), range: range,
+            checkIns: [zero, positive, missingHealth, outside], observations: observations,
+            episodes: [], changes: [], events: [], medicationEvents: [],
+            healthValues: healthValues, calendar: calendar
+        )
+
+        XCTAssertEqual(result.outcomeDayCount, 3)
+        XCTAssertEqual(result.pairs.map(\.date), [sleepDate(10, 0), range.start])
+        XCTAssertEqual(result.pairs.map(\.outcome), [3, 0])
+        XCTAssertEqual(result.pairs.map(\.factorValue), [2_000, 0])
+        XCTAssertEqual(result.groups.map(\.count), [1, 1])
+        XCTAssertEqual(result.groups.map(\.mean), [0, 3])
+    }
+
+    @MainActor
+    func testComparisonUsesPeakSymptomRatingsAndKeepsLegacyUpdatesOnTheirOwnDay() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let symptom = SymptomDefinition(name: "Synthetic Headache", category: "Physical", isBuiltIn: false, sortOrder: 0)
+        let range = StatisticsDateRange(start: sleepDate(8, 0), end: sleepDate(15, 0))
+        let legacy = SymptomEpisode(
+            symptomDefinitionID: symptom.id, startDate: sleepDate(7, 12), endDate: sleepDate(11, 12)
+        )
+        let aLegacyChange = SymptomChange(episodeID: legacy.id, timestamp: sleepDate(8, 12), severity: 2)
+        let aLegacyInitialRating = SymptomChange(episodeID: legacy.id, timestamp: legacy.startDate, severity: 3)
+        let first = SymptomEntryPersistence.create(
+            in: context, symptomID: symptom.id, timestamp: sleepDate(10, 9), severity: 3
+        )
+        let second = SymptomEntryPersistence.create(
+            in: context, symptomID: symptom.id, timestamp: sleepDate(10, 19), severity: 1
+        )
+        let checkIn = DailyCheckIn(entryDate: sleepDate(10, 12))
+        let dailyRating = DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: symptom.id, severity: 2)
+        let allChanges = try context.fetch(FetchDescriptor<SymptomChange>()) + [aLegacyInitialRating, aLegacyChange]
+        let dates = [8, 9, 10, 11].map { sleepDate($0, 0) }
+
+        let result = ComparisonEngine(
+            outcome: .symptom(symptom.id), factor: .health(.walkingSpeed), range: range,
+            checkIns: [checkIn], observations: [dailyRating], episodes: [first, second, legacy],
+            changes: allChanges, events: [], medicationEvents: [],
+            healthValues: Dictionary(uniqueKeysWithValues: dates.map { ($0, 2.0) }), calendar: calendar
+        )
+
+        XCTAssertEqual(result.outcomeDayCount, 2)
+        XCTAssertEqual(result.pairs.map(\.date), [sleepDate(10, 0), sleepDate(8, 0)])
+        XCTAssertEqual(result.pairs.map(\.outcome), [3, 2])
+        XCTAssertEqual(result.groups.map(\.count), [2])
+        XCTAssertEqual(result.groups.map(\.mean), [2.5])
+    }
+
+    @MainActor
+    func testComparisonKeepsEqualHealthReadingsInTheSameGroup() throws {
+        let range = StatisticsDateRange(start: sleepDate(8, 0), end: sleepDate(16, 0))
+        let days = (8...11).map { sleepDate($0, 0) }
+        let checkIns = days.enumerated().map { index, date in
+            let checkIn = DailyCheckIn(entryDate: date)
+            checkIn.mood = index + 1
+            return checkIn
+        }
+        let readings = Dictionary(uniqueKeysWithValues: zip(days, [1.0, 2.0, 2.0, 4.0]))
+        let result = ComparisonEngine(
+            outcome: .mood, factor: .health(.walkingSpeed), range: range, checkIns: checkIns,
+            observations: [], episodes: [], changes: [], events: [], medicationEvents: [],
+            healthValues: readings, calendar: calendar
+        )
+        let ties = result.pairs.filter { $0.factorValue == 2 }
+        let lower = try XCTUnwrap(result.pairs.first { $0.factorValue == 1 })
+        let upper = try XCTUnwrap(result.pairs.first { $0.factorValue == 4 })
+
+        XCTAssertEqual(ties.count, 2)
+        XCTAssertEqual(Set(ties.map(\.group)).count, 1)
+        XCTAssertNotEqual(lower.group, upper.group)
+        XCTAssertEqual(result.groups.reduce(0) { $0 + $1.count }, 4)
+    }
+
+    @MainActor
+    func testComparisonLifeEventsExcludeHistoricalNotesAndManualAssessments() {
+        let range = StatisticsDateRange(start: sleepDate(8, 0), end: sleepDate(13, 0))
+        let checkIns = (8...12).map { day in
+            let checkIn = DailyCheckIn(entryDate: sleepDate(day, 12))
+            checkIn.mood = 3
+            return checkIn
+        }
+        let lifeEvents = [
+            JournalEvent(timestamp: range.start, category: JournalEventCategory.positiveEvent.rawValue),
+            JournalEvent(timestamp: sleepDate(8, 10), category: JournalEventCategory.stressfulEvent.rawValue),
+            JournalEvent(timestamp: sleepDate(9, 12), category: JournalEventCategory.originalHistoricalNote),
+            JournalEvent(timestamp: sleepDate(10, 12), category: ManualAssessmentKind.balance.rawValue),
+            JournalEvent(timestamp: range.end, category: JournalEventCategory.stressfulEvent.rawValue)
+        ]
+        let result = ComparisonEngine(
+            outcome: .mood, factor: .lifeEvents, range: range, checkIns: checkIns,
+            observations: [], episodes: [], changes: [], events: lifeEvents, medicationEvents: [],
+            calendar: calendar
+        )
+
+        XCTAssertEqual(result.outcomeDayCount, 5)
+        XCTAssertEqual(result.pairs.filter { $0.group == 1 }.map(\.date), [range.start])
+        XCTAssertEqual(result.groups.map(\.count), [4, 1])
+    }
+
+    @MainActor
+    func testComparisonMedicationGroupsUseOnlyExplicitStartsStopsAndDoseChanges() {
+        let range = StatisticsDateRange(start: sleepDate(8, 0), end: sleepDate(15, 0))
+        let medication = Medication(name: "Synthetic Medication")
+        let checkIns = (8...14).map { day in
+            let checkIn = DailyCheckIn(entryDate: sleepDate(day, 12))
+            checkIn.mood = 3
+            return checkIn
+        }
+        let codes = [
+            "medicationStarted", "medicationStopped", "doseChanged",
+            "missedDose", "lateDose", "prnDose", "suspectedSideEffect", "doseChanged"
+        ]
+        let medicationEvents = codes.enumerated().map { index, type in
+            MedicationEvent(medicationID: medication.id, eventType: type, timestamp: sleepDate(index + 8, 0))
+        }
+
+        let result = ComparisonEngine(
+            outcome: .mood, factor: .medicationChanges, range: range, checkIns: checkIns,
+            observations: [], episodes: [], changes: [], events: [], medicationEvents: medicationEvents,
+            calendar: calendar
+        )
+
+        XCTAssertEqual(result.pairs.filter { $0.group == 1 }.map(\.date), [sleepDate(10, 0), sleepDate(9, 0), range.start])
+        XCTAssertEqual(result.groups.map(\.count), [4, 3])
+    }
+
+    @MainActor
+    func testComparisonUsesLatestRecordedValueForEachCheckInFieldOnTheDay() throws {
+        let range = StatisticsDateRange(start: sleepDate(8, 0), end: sleepDate(9, 0))
+        let morning = DailyCheckIn(entryDate: sleepDate(8, 8))
+        morning.mood = 1
+        morning.mentalEffortTolerance = 0
+        let afternoon = DailyCheckIn(entryDate: sleepDate(8, 13))
+        afternoon.mood = 4
+        let evening = DailyCheckIn(entryDate: sleepDate(8, 22))
+        evening.mentalEffortTolerance = nil
+
+        let result = ComparisonEngine(
+            outcome: .mood, factor: .mentalEffort, range: range,
+            checkIns: [evening, afternoon, morning], observations: [], episodes: [], changes: [],
+            events: [], medicationEvents: [], calendar: calendar
+        )
+        let day = try XCTUnwrap(result.pairs.first)
+
+        XCTAssertEqual(result.pairs.count, 1)
+        XCTAssertEqual(day.date, range.start)
+        XCTAssertEqual(day.outcome, 4)
+        XCTAssertEqual(day.factorValue, 0)
+    }
+
+    func testRecoveryPeriodsUseAdjacentCompletedDaysAcrossDaylightSaving() throws {
+        var localCalendar = Calendar(identifier: .gregorian)
+        localCalendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+
+        for (month, day, expectedHours) in [(3, 11, 167.0), (11, 4, 169.0)] {
+            let now = try XCTUnwrap(localCalendar.date(from: DateComponents(
+                year: 2026, month: month, day: day, hour: 16
+            )))
+            let today = localCalendar.startOfDay(for: now)
+            let periods = RecoveryPeriods(days: 7, endingBefore: now, calendar: localCalendar)
+            let currentStart = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -7, to: today))
+            let previousStart = try XCTUnwrap(localCalendar.date(byAdding: .day, value: -14, to: today))
+
+            XCTAssertEqual(periods.days, 7)
+            XCTAssertEqual(periods.current, .init(start: currentStart, end: today))
+            XCTAssertEqual(periods.previous, .init(start: previousStart, end: currentStart))
+            XCTAssertEqual(periods.combined, .init(start: previousStart, end: today))
+            XCTAssertEqual(periods.current.end.timeIntervalSince(periods.current.start), expectedHours * 3_600)
+            XCTAssertTrue(periods.current.contains(currentStart))
+            XCTAssertFalse(periods.previous.contains(currentStart))
+            XCTAssertFalse(periods.current.contains(today))
+            XCTAssertFalse(periods.combined.contains(now))
+        }
+    }
+
+    func testRecoveryPeriodsUses365DaysAcrossLeapDay() {
+        let periods = RecoveryPeriods(
+            days: 365, endingBefore: date(year: 2024, month: 3, day: 1, hour: 12), calendar: calendar
+        )
+
+        XCTAssertEqual(periods.current, .init(
+            start: date(year: 2023, month: 3, day: 2), end: date(year: 2024, month: 3, day: 1)
+        ))
+        XCTAssertEqual(periods.previous, .init(
+            start: date(year: 2022, month: 3, day: 2), end: periods.current.start
+        ))
+        XCTAssertTrue(periods.current.contains(date(year: 2024, month: 2, day: 29, hour: 12)))
+    }
+
+    func testRecoverySeriesOnlyCalculatesChangeWithBothPeriodsComplete() {
+        let periods = RecoveryPeriods(days: 2, endingBefore: sleepDate(16, 12), calendar: calendar)
+        let measurements = [
+            sleepDate(12, 0): 3.0, sleepDate(13, 0): 1.0, sleepDate(14, 0): 0.0, sleepDate(15, 0): 2.0
+        ]
+        let complete = RecoverySeries(values: measurements, periods: periods, calendar: calendar)
+        XCTAssertEqual(complete.current.map(\.date), [sleepDate(14, 0), sleepDate(15, 0)])
+        XCTAssertEqual(complete.current.map(\.value), [0, 2])
+        XCTAssertEqual(complete.previous.map(\.date), [sleepDate(12, 0), sleepDate(13, 0)])
+        XCTAssertEqual(complete.currentMean, 1)
+        XCTAssertEqual(complete.previousMean, 2)
+        XCTAssertEqual(complete.change, -1)
+
+        var sparseMeasurements = measurements
+        sparseMeasurements[sleepDate(15, 0)] = nil
+        sparseMeasurements[periods.current.end] = 9
+        sparseMeasurements[sleepDate(11, 0)] = 9
+        let sparse = RecoverySeries(values: sparseMeasurements, periods: periods, calendar: calendar)
+        XCTAssertEqual(sparse.current.map(\.date), [sleepDate(14, 0)])
+        XCTAssertEqual(sparse.currentMean, 0)
+        XCTAssertEqual(sparse.previousMean, 2)
+        XCTAssertNil(sparse.change)
+
+        let empty = RecoverySeries(values: [:], periods: periods, calendar: calendar)
+        XCTAssertTrue(empty.current.isEmpty)
+        XCTAssertTrue(empty.previous.isEmpty)
+        XCTAssertNil(empty.currentMean)
+        XCTAssertNil(empty.previousMean)
+        XCTAssertNil(empty.change)
+    }
+
+    @MainActor
+    func testRecoveryDashboardKeepsSymptomCategoriesAndSeparateDailyPeakRatings() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let periods = RecoveryPeriods(days: 3, endingBefore: sleepDate(16, 12), calendar: calendar)
+        let cognitive = SymptomDefinition(
+            name: "Synthetic Symptom", category: "Cognitive", isBuiltIn: false, sortOrder: 0
+        )
+        let neurological = SymptomDefinition(
+            name: "Synthetic Symptom", category: "Neurological / Sensory", isBuiltIn: false, sortOrder: 1, isActive: false
+        )
+        let unrated = SymptomDefinition(name: "Unrated", category: "Custom", isBuiltIn: false, sortOrder: 2)
+        let archivedID = UUID()
+        let legacy = SymptomEpisode(
+            symptomDefinitionID: cognitive.id, startDate: sleepDate(8, 12), endDate: sleepDate(14, 12)
+        )
+        let unratedEpisode = SymptomEpisode(symptomDefinitionID: unrated.id, startDate: sleepDate(13, 10))
+        let morning = SymptomEntryPersistence.create(
+            in: context, symptomID: cognitive.id, timestamp: sleepDate(14, 8), severity: 3
+        )
+        let evening = SymptomEntryPersistence.create(
+            in: context, symptomID: cognitive.id, timestamp: sleepDate(14, 21), severity: 1
+        )
+        let checkIn = DailyCheckIn(entryDate: sleepDate(14, 12))
+        let zeroCheckIn = DailyCheckIn(entryDate: sleepDate(11, 12))
+        let observations = [
+            DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: cognitive.id, severity: 2),
+            DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: neurological.id, severity: 1),
+            DailySymptomObservation(checkInID: zeroCheckIn.id, symptomDefinitionID: cognitive.id, severity: 0),
+            DailySymptomObservation(checkInID: zeroCheckIn.id, symptomDefinitionID: archivedID, severity: 3)
+        ]
+        let changes = try context.fetch(FetchDescriptor<SymptomChange>()) + [
+            SymptomChange(episodeID: legacy.id, timestamp: legacy.startDate, severity: 3),
+            SymptomChange(episodeID: legacy.id, timestamp: sleepDate(12, 9), severity: 2),
+            SymptomChange(episodeID: legacy.id, timestamp: sleepDate(16, 0), severity: 3)
+        ]
+        let dashboard = RecoveryDashboard(
+            periods: periods, definitions: [cognitive, neurological, unrated], checkIns: [checkIn, zeroCheckIn],
+            observations: observations, episodes: [legacy, morning, evening, unratedEpisode], changes: changes,
+            medicationEvents: [], calendar: calendar
+        )
+
+        XCTAssertEqual(Set(dashboard.symptoms.map(\.id)), Set([cognitive.id, neurological.id, archivedID]))
+        let cognition = try XCTUnwrap(dashboard.symptoms.first { $0.id == cognitive.id })
+        XCTAssertEqual(cognition.category, "Cognitive")
+        XCTAssertEqual(cognition.series.current.map(\.date), [sleepDate(14, 0)])
+        XCTAssertEqual(cognition.series.current.map(\.value), [3])
+        XCTAssertEqual(cognition.series.previous.map(\.date), [sleepDate(11, 0), sleepDate(12, 0)])
+        XCTAssertEqual(cognition.series.previous.map(\.value), [0, 2])
+        XCTAssertNil(cognition.series.change)
+        let neurology = try XCTUnwrap(dashboard.symptoms.first { $0.id == neurological.id })
+        XCTAssertEqual(neurology.name, cognition.name)
+        XCTAssertEqual(neurology.category, "Neurological / Sensory")
+        XCTAssertEqual(neurology.series.current.map(\.value), [1])
+        let archived = try XCTUnwrap(dashboard.symptoms.first { $0.id == archivedID })
+        XCTAssertEqual(archived.name, "Archived Symptom")
+        XCTAssertEqual(archived.category, "Other")
+        XCTAssertEqual(archived.series.previous.map(\.value), [3])
+    }
+
+    @MainActor
+    func testRecoveryDashboardSummarizesEachRecordedCheckInMeasureIndependently() {
+        let periods = RecoveryPeriods(days: 3, endingBefore: sleepDate(16, 12), calendar: calendar)
+        let morning = DailyCheckIn(entryDate: sleepDate(13, 8))
+        morning.mood = 1
+        morning.mentalEffortTolerance = 0
+        morning.functionalImpact = 3
+        morning.anxiety = 0
+        let evening = DailyCheckIn(entryDate: sleepDate(13, 20))
+        evening.mood = 4
+        evening.energy = 5
+        let missing = DailyCheckIn(entryDate: sleepDate(14, 12))
+        let older = DailyCheckIn(entryDate: sleepDate(11, 12))
+        older.anxiety = 2
+        let today = DailyCheckIn(entryDate: periods.current.end)
+        today.functionalImpact = 4
+
+        let dashboard = RecoveryDashboard(
+            periods: periods, definitions: [], checkIns: [evening, today, missing, morning, older],
+            observations: [], episodes: [], changes: [], medicationEvents: [], calendar: calendar
+        )
+
+        for series in [dashboard.mood, dashboard.mentalEffort, dashboard.functionalImpact, dashboard.anxiety, dashboard.energy] {
+            XCTAssertEqual(series.current.map(\.date), [sleepDate(13, 0)])
+            XCTAssertNil(series.change)
+        }
+        XCTAssertEqual(dashboard.mood.currentMean, 4)
+        XCTAssertEqual(dashboard.mentalEffort.currentMean, 0)
+        XCTAssertEqual(dashboard.functionalImpact.currentMean, 3)
+        XCTAssertEqual(dashboard.anxiety.currentMean, 0)
+        XCTAssertEqual(dashboard.anxiety.previousMean, 2)
+        XCTAssertEqual(dashboard.energy.currentMean, 5)
+        XCTAssertNil(dashboard.energy.previousMean)
+    }
+
+    @MainActor
+    func testRecoveryDashboardKeepsOnlyExplicitMedicationChangesInBothPeriods() {
+        let periods = RecoveryPeriods(days: 3, endingBefore: sleepDate(16, 12), calendar: calendar)
+        let medication = Medication(name: "Synthetic Medication")
+        let started = MedicationEvent(
+            medicationID: medication.id, eventType: "medicationStarted", timestamp: periods.previous.start
+        )
+        let changed = MedicationEvent(
+            medicationID: medication.id, eventType: "doseChanged", timestamp: periods.current.start
+        )
+        let stopped = MedicationEvent(
+            medicationID: medication.id, eventType: "medicationStopped", timestamp: sleepDate(15, 12)
+        )
+        let noise = ["missedDose", "lateDose", "prnDose", "suspectedSideEffect"].map {
+            MedicationEvent(medicationID: medication.id, eventType: $0, timestamp: sleepDate(14, 12))
+        } + [
+            MedicationEvent(medicationID: medication.id, eventType: "medicationStarted", timestamp: sleepDate(9, 12)),
+            MedicationEvent(medicationID: medication.id, eventType: "doseChanged", timestamp: periods.current.end)
+        ]
+        let dashboard = RecoveryDashboard(
+            periods: periods, definitions: [], checkIns: [], observations: [], episodes: [], changes: [],
+            medicationEvents: [changed, started, stopped] + noise, calendar: calendar
+        )
+
+        XCTAssertEqual(dashboard.medicationChanges.map(\.id), [stopped.id, changed.id, started.id])
     }
 
     func testTimelineReportPeriodsIncludeEarliestDayAndWholeCustomEndDay() {
@@ -2812,6 +3896,362 @@ final class StatisticsEngineTests: XCTestCase {
             notes: note,
             isMarkedForReport: marked
         )
+    }
+
+    @MainActor
+    func testManualAssessmentLifecycleAndIsolation() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let when = date(year: 2026, month: 9, day: 1)
+        let now = date(year: 2026, month: 9, day: 8)
+        let lifeEvent = JournalEvent(timestamp: now, category: "medical", notes: "Appointment")
+        context.insert(lifeEvent)
+        try context.save()
+        let id = try ManualAssessmentPersistence.save(
+            in: container.mainContext, kind: .balance, timestamp: when, result: "  12 seconds  ", now: now
+        )
+        let records = try context.fetch(FetchDescriptor<JournalEvent>())
+        let assessment = try XCTUnwrap(records.first { $0.id == id })
+        XCTAssertEqual(assessment.notes, "12 seconds")
+        XCTAssertFalse(assessment.patientMarkedForReport)
+        XCTAssertNil(assessment.impact)
+        XCTAssertEqual(ReportSourceData(journalEvents: records).events.map(\.id), [lifeEvent.id])
+        for lifeOnly in [true, false] {
+            let range = StatisticsDateRange.allHistory(
+                journalEvents: records, lifeEventsOnly: lifeOnly, endingOn: now, calendar: calendar
+            )
+            XCTAssertEqual(range.start, calendar.startOfDay(for: now))
+        }
+        XCTAssertThrowsError(try ManualAssessmentPersistence.save(
+            in: container.mainContext, eventID: lifeEvent.id, kind: .strength, timestamp: when, result: "5 reps", now: now
+        ))
+        XCTAssertThrowsError(try ManualAssessmentPersistence.delete(in: container.mainContext, eventID: lifeEvent.id))
+        XCTAssertThrowsError(try ManualAssessmentPersistence.save(
+            in: container.mainContext, kind: .other, timestamp: when, result: "  ", now: now
+        ))
+        XCTAssertThrowsError(try ManualAssessmentPersistence.save(
+            in: container.mainContext, kind: .other, timestamp: now.addingTimeInterval(1), result: "Test", now: now
+        ))
+        let edited = try ManualAssessmentPersistence.save(
+            in: container.mainContext, eventID: id, kind: .strength, timestamp: now, result: "5 reps", now: now
+        )
+        XCTAssertEqual(id, edited)
+        let updated = try BackupService.capture(from: context)
+        XCTAssertEqual(updated.journalEvents.first { $0.id == id }?.notes, "5 reps")
+        XCTAssertEqual(updated.journalEvents.first { $0.id == id }?.category, ManualAssessmentKind.strength.rawValue)
+        try ManualAssessmentPersistence.delete(in: container.mainContext, eventID: id)
+        XCTAssertEqual(try BackupService.capture(from: context).journalEvents.map(\.id), [lifeEvent.id])
+    }
+
+    @MainActor
+    func testBackupValidationRejectsInvalidAssessmentFields() throws {
+        let container = try integrityTestContainer()
+        defer { withExtendedLifetime(container) {} }
+        let context = container.mainContext
+        let assessment = JournalEvent(timestamp: .now, category: ManualAssessmentKind.balance.rawValue, notes: "  ")
+        context.insert(assessment)
+        XCTAssertThrowsError(try BackupService.capture(from: context))
+        assessment.notes = "20 seconds"
+        assessment.impact = 1
+        XCTAssertThrowsError(try BackupService.capture(from: context))
+        assessment.impact = nil
+        assessment.patientMarkedForReport = true
+        XCTAssertThrowsError(try BackupService.capture(from: context))
+        assessment.patientMarkedForReport = false
+        XCTAssertNoThrow(try BackupService.capture(from: context))
+    }
+
+    @MainActor
+    func testManualAssessmentBackupRestoreAndPortableExport() throws {
+        let container = try integrityTestContainer()
+        let when = date(year: 2026, month: 9, day: 1)
+        let id = try ManualAssessmentPersistence.save(
+            in: container.mainContext, kind: .balance, timestamp: when, result: "Balance, 20 seconds", now: when
+        )
+        let snapshot = try BackupService.capture(from: container.mainContext)
+        XCTAssertEqual(snapshot.metadata.schemaVersion, 2)
+        XCTAssertEqual(HealthJournalBackup.requiredVersion(for: []), 1)
+        let encrypted = try BackupService.encryptedData(for: snapshot, password: "Synthetic-test-passphrase")
+        let restored = try BackupService.decryptAndValidate(encrypted, password: "Synthetic-test-passphrase")
+        let destination = try integrityTestContainer()
+        try BackupService.restore(restored, into: destination.mainContext)
+        let record = try XCTUnwrap(destination.mainContext.fetch(FetchDescriptor<JournalEvent>()).first)
+        XCTAssertEqual(record.id, id)
+        XCTAssertEqual(record.timestamp, when)
+        XCTAssertEqual(record.category, ManualAssessmentKind.balance.rawValue)
+        XCTAssertEqual(record.notes, "Balance, 20 seconds")
+        let files = try PortableExportService.makeFiles(from: snapshot)
+        func contents(_ path: String) throws -> String {
+            String(decoding: try XCTUnwrap(files.first { $0.path == path }).data, as: UTF8.self)
+        }
+        XCTAssertTrue(try contents("data/manual-assessments.csv").contains("Balance, 20 seconds"))
+        XCTAssertFalse(try contents("data/life-events.csv").contains("Balance, 20 seconds"))
+        XCTAssertTrue(try contents("json/complete-export.json").contains("Balance, 20 seconds"))
+        let archive = try PortableExportService.createArchive(from: snapshot)
+        defer { archive.remove() }
+        let portable = try PortableExportService.validatedSnapshot(from: Data(contentsOf: archive.url))
+        XCTAssertEqual(portable.metadata.schemaVersion, 2)
+        XCTAssertEqual(portable.journalEvents.first?.id, id)
+        XCTAssertEqual(portable.journalEvents.first?.notes, "Balance, 20 seconds")
+    }
+
+    func testAppointmentRangeIncludesTheVisitAndCurrentCalendarDays() throws {
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Chicago"))
+        func march(_ day: Int, _ hour: Int) throws -> Date {
+            try XCTUnwrap(local.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour)))
+        }
+        let visit = try march(7, 14)
+        let today = try march(9, 11)
+        let range = AppointmentSummary.range(since: visit, today: today, calendar: local)
+
+        XCTAssertEqual(range.start, try march(7, 0))
+        XCTAssertEqual(range.end, try march(10, 0))
+        XCTAssertTrue(range.contains(try march(7, 0)))
+        XCTAssertTrue(range.contains(try march(9, 23)))
+        XCTAssertFalse(range.contains(try march(10, 0)))
+        XCTAssertEqual(range.end.timeIntervalSince(range.start), 71 * 3600)
+        let todayOnly = AppointmentSummary.range(since: today, today: today, calendar: local)
+        XCTAssertEqual(todayOnly.start, try march(9, 0))
+        XCTAssertEqual(todayOnly.end, try march(10, 0))
+    }
+
+    @MainActor
+    func testAppointmentSummaryComparesRecordedSymptomsAndFunctionWithoutPrivateCheckInNotes() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let range = AppointmentSummary.range(since: sleepDate(10, 12), today: sleepDate(12, 12), calendar: calendar)
+        let returning = SymptomDefinition(name: "Synthetic headache", category: "General Physical", isBuiltIn: false, sortOrder: 0)
+        let first = SymptomDefinition(name: "Synthetic dizziness", category: "Neurological / Sensory", isBuiltIn: false, sortOrder: 1)
+        let checkIns = (7...12).map { day in
+            let checkIn = DailyCheckIn(entryDate: sleepDate(day, 12), notes: "Private check-in detail")
+            checkIn.functionalImpact = day < 10 ? 1 : 3
+            return checkIn
+        }
+        let observations = checkIns.enumerated().map { index, checkIn in
+            DailySymptomObservation(checkInID: checkIn.id, symptomDefinitionID: returning.id, severity: index < 3 ? 1 : 2)
+        } + [
+            DailySymptomObservation(checkInID: checkIns[0].id, symptomDefinitionID: first.id, severity: 0),
+            DailySymptomObservation(checkInID: checkIns[4].id, symptomDefinitionID: first.id, severity: 3)
+        ]
+        let laterLog = SymptomEntryPersistence.create(
+            in: context, symptomID: returning.id, timestamp: sleepDate(11, 21), severity: 2
+        )
+        let changes = try context.fetch(FetchDescriptor<SymptomChange>())
+        let summary = AppointmentSummary(
+            range: range, definitions: [returning, first], checkIns: checkIns, observations: observations,
+            episodes: [laterLog], changes: changes, medications: [], medicationEvents: [], events: [],
+            health: nil, calendar: calendar
+        )
+        let returningItem = try XCTUnwrap(summary.items.first { $0.id == "symptom-\(returning.id)" })
+        let firstItem = try XCTUnwrap(summary.items.first { $0.id == "symptom-\(first.id)" })
+        let function = try XCTUnwrap(summary.items.first { $0.id == "function-impact" })
+        XCTAssertEqual(summary.range, range)
+        XCTAssertTrue(returningItem.detail?.contains("Since visit") == true)
+        XCTAssertTrue(returningItem.detail?.contains("Before visit") == true)
+        XCTAssertTrue(returningItem.detail?.contains("Change") == true)
+        XCTAssertFalse(returningItem.detail?.contains("First positive rating") == true)
+        XCTAssertTrue(firstItem.detail?.contains("First positive rating") == true)
+        XCTAssertFalse(firstItem.detail?.contains("Change") == true)
+        XCTAssertTrue(function.detail?.contains("Change") == true)
+        XCTAssertFalse(summary.items.contains { $0.detail?.contains("Private check-in detail") == true })
+    }
+
+    @MainActor
+    func testAppointmentCandidatesAndProtectedPDFShareTheExactSelection() throws {
+        let range = AppointmentSummary.range(since: sleepDate(10, 12), today: sleepDate(12, 12), calendar: calendar)
+        let med = Medication(name: "Synthetic Medication")
+        let doseChange = MedicationEvent(
+            medicationID: med.id, eventType: "doseChanged", timestamp: range.start, notes: "Dose change detail"
+        )
+        let missed = MedicationEvent(
+            medicationID: med.id, eventType: "missedDose", timestamp: range.start, notes: "Missed dose detail"
+        )
+        let regimen = MedicationDosePeriod(
+            medicationID: med.id, doseText: "10 mg", frequencyText: "Daily", startDate: sleepDate(9, 0),
+            endDate: sleepDate(12, 23)
+        )
+        let family = JournalEvent(
+            timestamp: sleepDate(12, 23), category: JournalEventCategory.family.rawValue, notes: "Selected family detail"
+        )
+        let original = JournalEvent(
+            timestamp: range.start, category: JournalEventCategory.originalHistoricalNote, notes: "Private original note"
+        )
+        let assessment = JournalEvent(
+            timestamp: range.start, category: ManualAssessmentKind.balance.rawValue, notes: "Private assessment"
+        )
+        let question = JournalEvent(
+            timestamp: sleepDate(7, 12), category: AppointmentQuestion.category, notes: "Should I bring my tracker?"
+        )
+        let outOfRange = JournalEvent(
+            timestamp: range.end, category: JournalEventCategory.family.rawValue, notes: "Out of range"
+        )
+        let metrics = [
+            HealthMetricSummary(id: "sleep", section: "Sleep", label: "Average sleep", value: "7 hr"),
+            HealthMetricSummary(id: "steps", section: "Activity", label: "Steps", value: nil)
+        ]
+        func assemble(health: HealthKitSnapshot?) -> AppointmentSummary {
+            AppointmentSummary(
+                range: range, definitions: [], checkIns: [], observations: [], episodes: [], changes: [],
+                medications: [med], medicationEvents: [doseChange, missed], dosePeriods: [regimen],
+                events: [family, original, assessment, question, outOfRange], health: health, calendar: calendar
+            )
+        }
+        let summary = assemble(health: HealthKitSnapshot(startDate: range.start, endDate: range.end, metrics: metrics))
+        let questionID = "question-\(question.id)"
+        let familyID = "event-\(family.id)"
+        let allIDs = Set(summary.items.map(\.id))
+        XCTAssertEqual(allIDs, [
+            questionID, familyID, "medication-\(doseChange.id)", "dose-end-\(regimen.id)", "health-sleep"
+        ])
+        XCTAssertEqual(summary.items.first { $0.id == questionID }?.title, "Should I bring my tracker?")
+        XCTAssertTrue(summary.items.first { $0.id == familyID }?.detail?.contains("Selected family detail") == true)
+        let wrongRange = assemble(health: HealthKitSnapshot(
+            startDate: sleepDate(9, 0), endDate: range.end, metrics: metrics
+        ))
+        XCTAssertFalse(wrongRange.items.contains { $0.category == .health })
+
+        let chosen: Set<String> = [questionID, familyID]
+        let preview = summary.items.filter { chosen.contains($0.id) }
+        let document = summary.document(selecting: chosen.union(["unknown-item"]))
+        XCTAssertEqual(document.title, "Appointment Preparation")
+        let dateStyle = Date.FormatStyle(
+            date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone
+        )
+        XCTAssertEqual(document.dateRange,
+                       "\(range.start.formatted(dateStyle)) – \(sleepDate(12, 23).formatted(dateStyle))")
+        XCTAssertEqual(document.sections.map(\.title), preview.map { $0.category.title })
+        XCTAssertEqual(document.sections.flatMap(\.items).map(\.title), preview.map(\.title))
+        XCTAssertEqual(document.sections.flatMap(\.items).map(\.detail), preview.map(\.detail))
+        XCTAssertTrue(summary.document(selecting: []).sections.isEmpty)
+
+        let export = try ReportPDFExporter.generate(document)
+        defer { export.remove() }
+        let attributes = try FileManager.default.attributesOfItem(atPath: export.url.path)
+        XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+        let directory = export.url.deletingLastPathComponent()
+        let directoryAttributes = try FileManager.default.attributesOfItem(atPath: directory.path)
+        XCTAssertEqual(directoryAttributes[.posixPermissions] as? Int, 0o700)
+        // The simulator can omit the iOS data-protection class. Require it on devices.
+        #if targetEnvironment(simulator)
+        if attributes[.protectionKey] != nil {
+            XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)
+        }
+        #else
+        XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)
+        #endif
+        let pdf = try XCTUnwrap(PDFDocument(url: export.url))
+        let content = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(content.contains("Should I bring my tracker?"))
+        XCTAssertTrue(content.contains("Selected family detail"))
+        for excluded in ["Dose change detail", "Average sleep", "Private original note", "Private assessment"] {
+            XCTAssertFalse(content.contains(excluded))
+        }
+        export.remove()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: export.url.path))
+    }
+
+    func testAppointmentSelectionsSurviveOnlyTransientHealthRefresh() {
+        let metric = AppointmentSummary.Item(id: "health-sleep", category: .health, title: "Sleep", detail: "7 hr")
+        let loading = AppointmentAvailability(items: [], loadingHealth: true)
+        let kept = loading.retaining([metric.id, "question-deleted"])
+        XCTAssertEqual(kept, [metric.id])
+        XCTAssertTrue(loading.ids.intersection(kept).isEmpty)
+        XCTAssertEqual(AppointmentAvailability(items: [metric], loadingHealth: false).retaining(kept), kept)
+        XCTAssertTrue(AppointmentAvailability(items: [], loadingHealth: false).retaining(kept).isEmpty)
+    }
+
+    @MainActor
+    func testAppointmentQuestionLifecycleLeavesLifeEventsUntouched() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let savedAt = sleepDate(8, 12)
+        let editedAt = sleepDate(12, 12)
+        let lifeEvent = JournalEvent(
+            timestamp: sleepDate(15, 12), category: JournalEventCategory.family.rawValue, notes: "Family event"
+        )
+        context.insert(lifeEvent)
+        try context.save()
+
+        XCTAssertThrowsError(try AppointmentQuestion.save(in: context, text: "   \n ", now: savedAt))
+        let id = try AppointmentQuestion.save(in: context, text: "  Should I bring my tracker?  ", now: savedAt)
+        let created = try XCTUnwrap(try context.fetch(FetchDescriptor<JournalEvent>()).first { $0.id == id })
+        XCTAssertTrue(AppointmentQuestion.matches(created.category))
+        XCTAssertEqual(created.notes, "Should I bring my tracker?")
+        XCTAssertEqual(created.timestamp, savedAt)
+        XCTAssertEqual(created.createdAt, savedAt)
+        XCTAssertEqual(created.modifiedAt, savedAt)
+        XCTAssertNil(created.impact)
+        XCTAssertFalse(created.patientMarkedForReport)
+
+        XCTAssertThrowsError(try AppointmentQuestion.save(
+            in: context, eventID: lifeEvent.id, text: "Overwrite family event", now: editedAt
+        ))
+        XCTAssertThrowsError(try AppointmentQuestion.delete(in: context, eventID: lifeEvent.id))
+        XCTAssertThrowsError(try AppointmentQuestion.delete(in: context, eventID: UUID()))
+        XCTAssertEqual(try AppointmentQuestion.save(
+            in: context, eventID: id, text: "Should I bring the printed chart?", now: editedAt
+        ), id)
+        let edited = try XCTUnwrap(try context.fetch(FetchDescriptor<JournalEvent>()).first { $0.id == id })
+        XCTAssertEqual(edited.notes, "Should I bring the printed chart?")
+        XCTAssertEqual(edited.timestamp, savedAt)
+        XCTAssertEqual(edited.createdAt, savedAt)
+        XCTAssertEqual(edited.modifiedAt, editedAt)
+
+        let events = try context.fetch(FetchDescriptor<JournalEvent>())
+        XCTAssertEqual(ReportSourceData(journalEvents: events).events.map(\.id), [lifeEvent.id])
+        for lifeEventsOnly in [true, false] {
+            let range = StatisticsDateRange.allHistory(
+                journalEvents: events, lifeEventsOnly: lifeEventsOnly, endingOn: lifeEvent.timestamp, calendar: calendar
+            )
+            XCTAssertEqual(range.start, sleepDate(15, 0))
+        }
+        try AppointmentQuestion.delete(in: context, eventID: id)
+        let remaining = try context.fetch(FetchDescriptor<JournalEvent>())
+        XCTAssertEqual(remaining.map(\.id), [lifeEvent.id])
+        XCTAssertEqual(remaining.first?.notes, "Family event")
+    }
+
+    @MainActor
+    func testAppointmentQuestionsRoundTripThroughBackupAndPortableExport() throws {
+        let container = try integrityTestContainer()
+        let context = container.mainContext
+        let savedAt = sleepDate(8, 12)
+        let question = "Should I bring the chart, and the tracker?"
+        let id = try AppointmentQuestion.save(in: context, text: question, now: savedAt)
+        try ManualAssessmentPersistence.save(
+            in: context, kind: .balance, timestamp: savedAt, result: "Synthetic balance result", now: savedAt
+        )
+
+        let snapshot = try BackupService.capture(from: context)
+        XCTAssertEqual(snapshot.metadata.schemaVersion, 3)
+        let encrypted = try BackupService.encryptedData(for: snapshot, password: "Synthetic-test-passphrase")
+        let restored = try BackupService.decryptAndValidate(encrypted, password: "Synthetic-test-passphrase")
+        let destination = try integrityTestContainer()
+        try BackupService.restore(restored, into: destination.mainContext)
+        let records = try destination.mainContext.fetch(FetchDescriptor<JournalEvent>())
+        let restoredQuestion = try XCTUnwrap(records.first { $0.id == id })
+        XCTAssertTrue(AppointmentQuestion.matches(restoredQuestion.category))
+        XCTAssertEqual(restoredQuestion.timestamp, savedAt)
+        XCTAssertEqual(restoredQuestion.notes, question)
+        XCTAssertTrue(records.contains { ManualAssessmentKind.matches($0.category) })
+
+        let files = try PortableExportService.makeFiles(from: snapshot)
+        func contents(_ path: String) throws -> String {
+            String(decoding: try XCTUnwrap(files.first { $0.path == path }).data, as: UTF8.self)
+        }
+        XCTAssertTrue(try contents("data/appointment-questions.csv").contains(question))
+        XCTAssertFalse(try contents("data/life-events.csv").contains(question))
+        XCTAssertFalse(try contents("data/manual-assessments.csv").contains(question))
+        let archive = try PortableExportService.createArchive(from: snapshot)
+        defer { archive.remove() }
+        let portable = try PortableExportService.validatedSnapshot(from: Data(contentsOf: archive.url))
+        XCTAssertEqual(portable.metadata.schemaVersion, 3)
+        XCTAssertEqual(portable.journalEvents.first { $0.id == id }?.notes, question)
+
+        try AppointmentQuestion.delete(in: context, eventID: id)
+        let assessmentOnly = try BackupService.capture(from: context)
+        XCTAssertEqual(assessmentOnly.metadata.schemaVersion, 2)
     }
 
     @MainActor

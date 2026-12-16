@@ -3,6 +3,9 @@ import SwiftData
 import SwiftUI
 
 struct TrendsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var today = Date.now
+    @State private var loadedRange: StatisticsDateRange?
     @Query private var checkIns: [DailyCheckIn]
     @Query private var symptomDefinitions: [SymptomDefinition]
     @Query private var observations: [DailySymptomObservation]
@@ -22,8 +25,14 @@ struct TrendsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                NavigationLink("Compare Local Data") {
-                    LocalComparisonView(selectedRange: selectedRange)
+                NavigationLink {
+                    RecoveryDashboardView(initialDays: selectedRange.days)
+                } label: {
+                    Label("Recovery and Function", systemImage: "chart.xyaxis.line")
+                }
+
+                NavigationLink("Compare Symptoms & Health") {
+                    ComparisonView(selectedRange: selectedRange)
                 }
             }
 
@@ -58,9 +67,13 @@ struct TrendsView: View {
                 }
             }
 
-            ForEach(healthSections, id: \.self) { section in
+            if healthKit.historyUnavailable {
+                Text(healthKit.historyWarning).foregroundStyle(.secondary)
+            }
+
+            ForEach(healthKit.historyUnavailable ? [] : healthSections, id: \.self) { section in
                 Section {
-                    if healthKit.isLoadingTrends {
+                    if scenePhase != .active || loadedRange != dateRange || healthKit.isLoadingTrends {
                         ProgressView("Loading Apple Health data…")
                     } else {
                         ForEach(healthMetrics(in: section)) { metric in
@@ -79,7 +92,7 @@ struct TrendsView: View {
                 } header: {
                     Text(section)
                 } footer: {
-                    Text("Source: Apple Health. Missing values remain missing.")
+                    Text("Source: Apple Health. Partial history means access covers only part of the period. Missing readings are excluded.")
                 }
             }
 
@@ -95,13 +108,20 @@ struct TrendsView: View {
             }
         }
         .navigationTitle("Trends")
-        .task(id: selectedRange) {
-            await healthKit.loadTrends(in: dateRange)
+        .onAppear { today = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
+        .onChange(of: scenePhase) { if scenePhase == .active { today = .now } }
+        .task(id: scenePhase == .active ? dateRange : nil) {
+            loadedRange = nil
+            guard scenePhase == .active else { return }
+            let range = dateRange
+            await healthKit.loadTrends(in: range)
+            if !Task.isCancelled { loadedRange = range }
         }
     }
 
     private var dateRange: StatisticsDateRange {
-        selectedRange.dateRange(endingOn: .now)
+        selectedRange.dateRange(endingOn: today)
     }
 
     private var healthSections: [String] {
@@ -177,175 +197,240 @@ struct TrendsView: View {
     }
 }
 
-private struct LocalComparisonView: View {
+private struct ComparisonView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Query private var checkIns: [DailyCheckIn]
     @Query private var symptomDefinitions: [SymptomDefinition]
     @Query private var observations: [DailySymptomObservation]
     @Query private var episodes: [SymptomEpisode]
     @Query private var changes: [SymptomChange]
     @Query private var events: [JournalEvent]
-
-    let selectedRange: TrendRange
-
+    @Query private var medicationEvents: [MedicationEvent]
+    @StateObject private var healthKit = HealthKitService()
+    @State private var selectedRange: TrendRange
     @State private var outcome = ComparisonOutcome.mood
     @State private var factor = ComparisonFactor.stressfulEvents
+    @State private var today = Date.now
+    @State private var retry = 0
+    @State private var loaded: Request?
+    @State private var series: HealthComparisonSeries?
+
+    private struct Request: Equatable {
+        let metric: HealthComparisonMetric
+        let range: StatisticsDateRange
+        let retry: Int
+    }
+
+    init(selectedRange: TrendRange) {
+        _selectedRange = State(initialValue: selectedRange)
+    }
+
+    private var metric: HealthComparisonMetric? {
+        if case let .health(value) = factor { return value }
+        return nil
+    }
+
+    private var range: StatisticsDateRange {
+        let calendar = Calendar.autoupdatingCurrent
+        // The original journal comparisons include today. Health totals need
+        // completed days so a morning's activity isn't treated as a full day.
+        let endDay = calendar.date(byAdding: .day, value: metric == nil ? 1 : 0, to: today)!
+        let firstDay = calendar.date(byAdding: .day, value: -selectedRange.days, to: endDay)!
+        return StatisticsDateRange(start: calendar.startOfDay(for: firstDay), end: calendar.startOfDay(for: endDay))
+    }
 
     var body: some View {
+        let dates = range
+        let request = metric.map { Request(metric: $0, range: dates, retry: retry) }
         List {
-            Section("Choose Data") {
-                Picker("Measure", selection: $outcome) {
-                    Text("Mood").tag(ComparisonOutcome.mood)
-                    ForEach(activeSymptoms) { symptom in
-                        Text(symptom.name).tag(ComparisonOutcome.symptom(symptom.id))
-                    }
-                }
-
-                Picker("Compare with", selection: $factor) {
-                    ForEach(ComparisonFactor.allCases) { factor in
-                        Text(factor.title).tag(factor)
-                    }
-                }
-            }
-
-            Section {
-                if groupedResults.isEmpty {
-                    Text("No days contain both selected measurements in this period.")
-                        .foregroundStyle(.secondary)
+            selection(dates)
+            if let request {
+                if scenePhase != .active || loaded != request {
+                    ProgressView("Loading Apple Health readings…")
+                } else if let series {
+                    results(in: dates, health: series)
                 } else {
-                    Chart(groupedResults) { result in
-                        BarMark(
-                            x: .value("Group", factor.label(for: result.group)),
-                            y: .value("Average", result.summary.mean ?? 0)
-                        )
-                    }
-                    .frame(height: 220)
-                    .accessibilityLabel(comparisonTitle)
-                    .accessibilityValue(chartAccessibilityValue)
-
-                    ForEach(groupedResults) { result in
-                        LabeledContent {
-                            VStack(alignment: .trailing, spacing: 2) {
-                                Text(averageText(result.summary.mean))
-                                Text(sampleText(result.summary.count))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } label: {
-                            Text(factor.label(for: result.group))
-                        }
+                    Section {
+                        Text("Couldn’t load this measurement from Apple Health.")
+                        Button("Try Again") { retry += 1 }
+                        accessLink
                     }
                 }
-            } header: {
-                Text(comparisonTitle)
-            } footer: {
-                Text("This shows a comparison in your recorded data. It does not show that one factor caused another.")
-            }
-
-            Section {
-                LabeledContent("Days with both measurements", value: "\(measurements.count)")
+            } else {
+                results(in: dates, health: nil)
             }
         }
         .navigationTitle("Compare")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { today = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { today = .now }
+        }
+        .task(id: scenePhase == .active ? request : nil) {
+            loaded = nil
+            series = nil
+            guard let request, scenePhase == .active else { return }
+            let result = try? await healthKit.comparisonSeries(for: request.metric, in: request.range)
+            guard !Task.isCancelled else { return }
+            series = result
+            loaded = request
+        }
     }
 
-    private var chartAccessibilityValue: String {
-        groupedResults.map {
-            "\(factor.label(for: $0.group)): \(averageText($0.summary.mean)), \(sampleText($0.summary.count))"
-        }.joined(separator: "; ")
+    private func selection(_ range: StatisticsDateRange) -> some View {
+        Section {
+            Picker("Date range", selection: $selectedRange) {
+                ForEach(TrendRange.allCases) { period in
+                    Text(period.title).tag(period)
+                }
+            }
+            .pickerStyle(.segmented)
+            Picker("Measure", selection: $outcome) {
+                Text("Mood").tag(ComparisonOutcome.mood)
+                ForEach(symptomDefinitions.sorted {
+                    $0.name.localizedStandardCompare($1.name) == .orderedAscending
+                }) { symptom in
+                    Text(symptom.isActive ? symptom.name : "\(symptom.name) (Archived)")
+                        .tag(ComparisonOutcome.symptom(symptom.id))
+                }
+            }
+            Picker("Compare with", selection: $factor) {
+                Section("Journal") {
+                    ForEach([ComparisonFactor.stressfulEvents, .mentalEffort, .functionalImpact,
+                             .medicationChanges, .lifeEvents], id: \.self) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                Section("Apple Health") {
+                    ForEach(HealthComparisonMetric.allCases) { item in
+                        Text(item.title).tag(ComparisonFactor.health(item))
+                    }
+                }
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(range.start.formatted(date: .abbreviated, time: .omitted) + " – " +
+                     range.end.addingTimeInterval(-1).formatted(date: .abbreviated, time: .omitted))
+                Text(outcome == .mood
+                     ? "Mood uses the daily rating from 1 to 5."
+                     : "Each day uses its highest recorded severity, from 0 to 3. Missing ratings are excluded.")
+                Text(factorExplanation)
+            }
+        }
     }
 
-    private var dateRange: StatisticsDateRange {
-        selectedRange.dateRange(endingOn: .now)
-    }
-
-    private var activeSymptoms: [SymptomDefinition] {
-        symptomDefinitions
-            .filter(\.isActive)
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    private var comparisonTitle: String {
-        "\(outcomeName) vs \(factor.title)"
+    private var factorExplanation: String {
+        switch factor {
+        case .stressfulEvents, .lifeEvents:
+            "Days are grouped by whether you logged an event. An empty log does not rule out an event."
+        case .medicationChanges:
+            "Includes logged medication starts, stops and dose changes on the same day. A change may come before or after the rating."
+        case .mentalEffort, .functionalImpact:
+            "Only days with both ratings are included."
+        case .health(.sleep):
+            "Completed days only. Prior-night sleep includes recorded sleep from 6 p.m. the previous evening until noon on the rating date."
+        case .health(.steps), .health(.exercise):
+            "Uses daily totals for completed days with readings. Missing activity is excluded."
+        case .health(.walkingSteadiness):
+            "Walking steadiness can cover several days. Each reading counts only on its end date. Days without a reading are skipped."
+        case .health:
+            "Uses the average of readings ending on each completed day."
+        }
     }
 
     private var outcomeName: String {
         switch outcome {
-        case .mood:
-            "Mood"
-        case .symptom(let id):
-            symptomDefinitions.first { $0.id == id }?.name ?? "Symptom"
+        case .mood: "Mood"
+        case .symptom(let id): symptomDefinitions.first { $0.id == id }?.name ?? "Symptom"
         }
     }
 
-    private var measurements: [PairedMeasurement] {
-        let calendar = Calendar.autoupdatingCurrent
-        let outcomes = outcomeValuesByDay(calendar: calendar)
-        let checkInsByDay = checkIns
-            .filter { dateRange.contains($0.entryDate) }
-            .reduce(into: [Date: DailyCheckIn]()) { result, checkIn in
-                result[calendar.startOfDay(for: checkIn.entryDate)] = checkIn
-            }
-        let stressfulDays = Set(events.compactMap { event -> Date? in
-            guard event.category == JournalEventCategory.stressfulEvent.rawValue,
-                  dateRange.contains(event.timestamp) else { return nil }
-            return calendar.startOfDay(for: event.timestamp)
-        })
-
-        return outcomes.compactMap { day, value in
-            let group: Int?
-            switch factor {
-            case .stressfulEvents:
-                group = stressfulDays.contains(day) ? 1 : 0
-            case .mentalEffort:
-                group = checkInsByDay[day]?.mentalEffortTolerance
-            case .functionalImpact:
-                group = checkInsByDay[day]?.functionalImpact
-            }
-            return group.map { PairedMeasurement(value: value, group: $0) }
+    @ViewBuilder private var accessLink: some View {
+        if metric == .walkingSteadiness {
+            NavigationLink("Walking Steadiness Access") { ExpandedHealthView() }
+        } else {
+            NavigationLink("Review Apple Health Access") { HealthDataView() }
         }
     }
 
-    private var groupedResults: [ComparisonResult] {
-        StatisticsEngine.groupedSummaries(measurements).map {
-            ComparisonResult(group: $0.group, summary: $0.summary)
+    @ViewBuilder
+    private func results(in dates: StatisticsDateRange, health: HealthComparisonSeries?) -> some View {
+        let data = ComparisonEngine(
+            outcome: outcome, factor: factor, range: dates, checkIns: checkIns, observations: observations,
+            episodes: episodes, changes: changes, events: events, medicationEvents: medicationEvents,
+            healthValues: health?.values ?? [:]
+        )
+        Section {
+            LabeledContent("Days with a rating", value: String(data.outcomeDayCount))
+            if let health {
+                LabeledContent("Days with Health readings", value: String(health.values.count))
+                if health.limited {
+                    Label("Apple Health limits the history available for this period.", systemImage: "clock")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            LabeledContent("Paired days", value: String(data.pairs.count)).font(.headline)
+            if data.pairs.isEmpty {
+                Text("No matching days. Try another measure or a longer period.").foregroundStyle(.secondary)
+            }
+            if let health, health.values.isEmpty { accessLink }
+        } header: {
+            Text(outcomeName + " vs " + factor.title)
         }
-    }
 
-    private func outcomeValuesByDay(calendar: Calendar) -> [Date: Double] {
-        switch outcome {
-        case .mood:
-            return checkIns.reduce(into: [:]) { result, checkIn in
-                guard dateRange.contains(checkIn.entryDate), let mood = checkIn.mood else { return }
-                result[calendar.startOfDay(for: checkIn.entryDate)] = Double(mood)
+        if !data.groups.isEmpty {
+            Section {
+                if data.groups.count > 1 {
+                    Chart(data.groups) { group in
+                        BarMark(x: .value("Average", group.mean), y: .value("Group", group.label))
+                            .cornerRadius(4)
+                    }
+                    .chartYAxis {
+                        AxisMarks(position: .leading) { _ in AxisValueLabel() }
+                    }
+                    .chartXScale(domain: 0.0...(outcome == .mood ? 5.0 : 3.0))
+                    .frame(height: CGFloat(data.groups.count * 50 + 30))
+                    .accessibilityLabel(outcomeName + " by " + factor.title)
+                } else {
+                    Text("Only one group has paired days. There’s no second group to compare.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(data.groups) { group in
+                    LabeledContent {
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(group.mean.formatted(.number.precision(.fractionLength(1))))
+                            Text(group.count == 1 ? "1 paired day" : "\(group.count) paired days")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } label: {
+                        Text(group.label)
+                    }
+                }
+            } header: {
+                Text("Average " + (outcome == .mood ? "mood" : "daily peak severity"))
+            } footer: {
+                VStack(alignment: .leading, spacing: 5) {
+                    if health != nil && data.groups.count > 1 {
+                        Text("Groups use the middle value of your paired readings. Equal values stay together. The dividing point comes from your own records.")
+                    }
+                    Text("An association does not show that one factor caused another.")
+                }
             }
-        case .symptom(let symptomID):
-            let checkInDates = Dictionary(uniqueKeysWithValues: checkIns.map { ($0.id, $0.entryDate) })
-            var severities: [Date: Int] = [:]
-
-            for observation in observations where observation.symptomDefinitionID == symptomID {
-                guard let date = checkInDates[observation.checkInID], dateRange.contains(date) else { continue }
-                let day = calendar.startOfDay(for: date)
-                severities[day] = max(severities[day] ?? 0, observation.severity)
+            Section {
+                DisclosureGroup("Review paired days") {
+                    ForEach(data.pairs) { pair in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(pair.date.formatted(date: .abbreviated, time: .omitted)).font(.headline)
+                            Text(outcomeName + " · " + pair.outcome.formatted())
+                            Text(factor.title + " · " + data.factorText(for: pair))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                }
             }
-
-            let episodeIDs = Set(episodes.filter { $0.symptomDefinitionID == symptomID }.map(\.id))
-            for change in changes where episodeIDs.contains(change.episodeID) && dateRange.contains(change.timestamp) {
-                let day = calendar.startOfDay(for: change.timestamp)
-                severities[day] = max(severities[day] ?? 0, change.severity)
-            }
-
-            return severities.mapValues(Double.init)
         }
-    }
-
-    private func averageText(_ mean: Double?) -> String {
-        guard let mean else { return "No data" }
-        return "Average \(mean.formatted(.number.precision(.fractionLength(1))))"
-    }
-
-    private func sampleText(_ count: Int) -> String {
-        count == 1 ? "1 paired day" : "\(count) paired days"
     }
 }
 
@@ -482,56 +567,4 @@ private struct SymptomTrendPoint: Identifiable {
     let id = UUID()
     let date: Date
     let severity: Int
-}
-
-private enum ComparisonOutcome: Hashable {
-    case mood
-    case symptom(UUID)
-}
-
-private enum ComparisonFactor: String, CaseIterable, Identifiable {
-    case stressfulEvents
-    case mentalEffort
-    case functionalImpact
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .stressfulEvents: "Stressful Events"
-        case .mentalEffort: "Mental Effort"
-        case .functionalImpact: "Functional Impact"
-        }
-    }
-
-    func label(for value: Int) -> String {
-        switch self {
-        case .stressfulEvents:
-            value == 1 ? "Stressful event" : "No stressful event"
-        case .mentalEffort:
-            switch value {
-            case 0: "Normal"
-            case 1: "Some difficulty"
-            case 2: "Significant difficulty"
-            case 3: "Had to stop"
-            default: "Level \(value)"
-            }
-        case .functionalImpact:
-            switch value {
-            case 0: "None"
-            case 1: "A little"
-            case 2: "Moderately"
-            case 3: "A lot"
-            case 4: "Unable"
-            default: "Level \(value)"
-            }
-        }
-    }
-}
-
-private struct ComparisonResult: Identifiable {
-    let group: Int
-    let summary: NumericSummary
-
-    var id: Int { group }
 }

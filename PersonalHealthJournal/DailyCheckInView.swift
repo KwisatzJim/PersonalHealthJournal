@@ -406,14 +406,14 @@ struct DailyCheckInView: View {
     }
 }
 
-private struct RatingOption: Identifiable {
+struct RatingOption: Identifiable {
     let value: Int
     let label: String
 
     var id: Int { value }
 }
 
-private enum RatingOptions {
+enum RatingOptions {
     static let mood = [
         RatingOption(value: 1, label: "Very Low"),
         RatingOption(value: 2, label: "Low"),

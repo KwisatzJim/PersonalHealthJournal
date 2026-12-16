@@ -21,9 +21,11 @@ struct CompleteReportView: View {
     @State private var includeJournalExcerpts = false
     @State private var includeLifeEvents = false
     @State private var includeDetailedAppendix = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var healthSnapshot: HealthKitSnapshot?
     @State private var isLoadingHealth = false
     @State private var aiNarrative: String?
+    @State private var labs = LabSelection()
 
     var body: some View {
         List {
@@ -35,6 +37,7 @@ struct CompleteReportView: View {
             physicalHealthSection
             functioningSection
             healthSection
+            ReportLabsSection(range: dateRange, selection: $labs)
             medicationSection
             markedObservationsSection
             if includeJournalExcerpts { journalSection }
@@ -44,14 +47,16 @@ struct CompleteReportView: View {
         }
         .navigationTitle("Complete Report")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: refreshKey) {
+        .task(id: scenePhase == .active ? dateRange : nil) {
+            healthSnapshot = nil
+            guard scenePhase == .active else { return }
             isLoadingHealth = true
             let snapshot = await healthKit.reportSnapshot(in: dateRange)
             guard !Task.isCancelled else { return }
             healthSnapshot = snapshot
             isLoadingHealth = false
         }
-        .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
+        .onChange(of: dateRange) { _, _ in aiNarrative = nil }
     }
 
     private var rangeSection: some View {
@@ -225,7 +230,7 @@ struct CompleteReportView: View {
                 journalExcerpts: includeJournalExcerpts ? pdfJournalExcerpts : [],
                 includeLifeEvents: includeLifeEvents,
                 includeDetailedAppendix: includeDetailedAppendix
-            ))
+            ).addingLabs(labs.results(in: dateRange)))
         } footer: {
             Text("The PDF includes the options selected above and opens in Apple's Share Sheet.")
         }
@@ -246,7 +251,7 @@ struct CompleteReportView: View {
                 journalEvents: journalEvents,
                 reportMarkers: reportMarkers
             ),
-            authorizedHealthKitSnapshot: healthSnapshot
+            authorizedHealthKitSnapshot: scenePhase == .active ? healthSnapshot : nil
         )
     }
 
@@ -265,7 +270,7 @@ struct CompleteReportView: View {
         case .custom:
             return StatisticsDateRange(
                 start: calendar.startOfDay(for: customStart),
-                end: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: customEnd))!
+                end: calendar.dateInterval(of: .day, for: customEnd)!.end
             )
         }
     }
@@ -289,7 +294,6 @@ struct CompleteReportView: View {
                 detail: meaningful($0.notes)
             ) }
     }
-    private var refreshKey: String { "\(dateRange.start.timeIntervalSince1970)-\(dateRange.end.timeIntervalSince1970)" }
     private func metric(_ id: String) -> ReportMetric? { report.metrics.first { $0.id == id } }
     private func metricText(_ item: ReportMetric) -> String {
         guard let mean = item.summary.mean else { return "No data" }

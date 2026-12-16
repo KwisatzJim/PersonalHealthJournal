@@ -2,6 +2,9 @@ import SwiftData
 import SwiftUI
 
 struct DataSourcesView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var today = Date.now
+    @State private var loadedRange: StatisticsDateRange?
     @Query private var checkIns: [DailyCheckIn]
     @Query private var observations: [DailySymptomObservation]
     @Query private var episodes: [SymptomEpisode]
@@ -25,13 +28,17 @@ struct DataSourcesView: View {
             Section("Your Logs") {
                 LabeledContent("Daily Check-Ins", value: dayText(checkInDayCount))
                 LabeledContent("Symptom Events", value: "\(symptomEventCount)")
+                LabeledContent("Appointment Questions", value: "\(questionCount)")
+                LabeledContent("Manual Assessments", value: "\(assessmentCount)")
                 LabeledContent("Significant Events", value: "\(significantEventCount)")
                 LabeledContent("Medication Events", value: "\(medicationEventCount)")
             }
 
             Section {
-                if healthKit.isLoadingAvailability {
+                if scenePhase != .active || loadedRange != dateRange || healthKit.isLoadingAvailability {
                     ProgressView("Checking Apple Health…")
+                } else if healthKit.historyUnavailable {
+                    Text(healthKit.historyWarning).foregroundStyle(.secondary)
                 } else {
                     ForEach(healthKit.availability) { item in
                         LabeledContent(item.label, value: item.valueText)
@@ -45,13 +52,20 @@ struct DataSourcesView: View {
         }
         .navigationTitle("Data Sources")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: selectedRange) {
-            await healthKit.loadAvailability(in: dateRange)
+        .onAppear { today = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in today = .now }
+        .onChange(of: scenePhase) { if scenePhase == .active { today = .now } }
+        .task(id: scenePhase == .active ? dateRange : nil) {
+            loadedRange = nil
+            guard scenePhase == .active else { return }
+            let range = dateRange
+            await healthKit.loadAvailability(in: range)
+            if !Task.isCancelled { loadedRange = range }
         }
     }
 
     private var dateRange: StatisticsDateRange {
-        StatisticsDateRange.lastDays(selectedRange.rawValue, endingOn: .now)
+        StatisticsDateRange.lastDays(selectedRange.rawValue, endingOn: today)
     }
 
     private var checkInsInRange: [DailyCheckIn] {
@@ -74,7 +88,15 @@ struct DataSourcesView: View {
     }
 
     private var significantEventCount: Int {
-        journalEvents.filter { dateRange.contains($0.timestamp) }.count
+        journalEvents.filter { JournalEventCategory.isLifeEvent($0.category) && dateRange.contains($0.timestamp) }.count
+    }
+
+    private var questionCount: Int {
+        journalEvents.filter { AppointmentQuestion.matches($0.category) && dateRange.contains($0.timestamp) }.count
+    }
+
+    private var assessmentCount: Int {
+        journalEvents.filter { ManualAssessmentKind.matches($0.category) && dateRange.contains($0.timestamp) }.count
     }
 
     private var medicationEventCount: Int {

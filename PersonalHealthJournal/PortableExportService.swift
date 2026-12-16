@@ -160,7 +160,10 @@ enum PortableExportService {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
 
-        return [
+        let assessments = snapshot.journalEvents.filter { ManualAssessmentKind.matches($0.category) }
+        let questions = snapshot.journalEvents.filter { AppointmentQuestion.matches($0.category) }
+        let events = snapshot.journalEvents.filter { !JournalEventCategory.isDedicatedRecord($0.category) }
+        var files = [
             textFile("README.txt", readme(exportedAt: exportedAt, recordCount: snapshot.metadata.recordCount)),
             PortableExportFile(path: "json/complete-export.json", data: try encoder.encode(document)),
             csvFile("data/checkins.csv", headers: ["id", "entry_date", "created_at", "modified_at", "mood", "anxiety", "energy", "irritability", "overwhelmed", "motivation", "functional_impact", "mental_effort_tolerance", "notes"], rows: snapshot.checkIns.map { [$0.id, $0.entryDate, $0.createdAt, $0.modifiedAt, $0.mood, $0.anxiety, $0.energy, $0.irritability, $0.overwhelmed, $0.motivation, $0.functionalImpact, $0.mentalEffortTolerance, $0.notes] }),
@@ -171,9 +174,20 @@ enum PortableExportService {
             csvFile("data/medications.csv", headers: ["id", "name", "notes", "is_active", "created_at", "modified_at"], rows: snapshot.medications.map { [$0.id, $0.name, $0.notes, $0.isActive, $0.createdAt, $0.modifiedAt] }),
             csvFile("data/medication-dose-periods.csv", headers: ["id", "medication_id", "dose_text", "frequency_text", "start_date", "end_date", "created_at", "modified_at"], rows: snapshot.dosePeriods.map { [$0.id, $0.medicationID, $0.doseText, $0.frequencyText, $0.startDate, $0.endDate, $0.createdAt, $0.modifiedAt] }),
             csvFile("data/medication-events.csv", headers: ["id", "medication_id", "event_type", "timestamp", "notes", "created_at"], rows: snapshot.medicationEvents.map { [$0.id, $0.medicationID, $0.eventType, $0.timestamp, $0.notes, $0.createdAt] }),
-            csvFile("data/life-events.csv", headers: ["id", "timestamp", "category", "impact", "notes", "patient_marked_for_report", "created_at", "modified_at"], rows: snapshot.journalEvents.map { [$0.id, $0.timestamp, $0.category, $0.impact, $0.notes, $0.patientMarkedForReport, $0.createdAt, $0.modifiedAt] }),
+            csvFile("data/life-events.csv", headers: ["id", "timestamp", "category", "impact", "notes", "patient_marked_for_report", "created_at", "modified_at"], rows: events.map { [$0.id, $0.timestamp, $0.category, $0.impact, $0.notes, $0.patientMarkedForReport, $0.createdAt, $0.modifiedAt] }),
             csvFile("data/report-markers.csv", headers: ["id", "record_type", "record_id", "created_at"], rows: snapshot.reportMarkers.map { [$0.id, $0.recordType, $0.recordID, $0.createdAt] })
         ]
+        if !questions.isEmpty {
+            files.append(csvFile("data/appointment-questions.csv",
+                headers: ["id", "timestamp", "question", "created_at", "modified_at"],
+                rows: questions.map { [$0.id, $0.timestamp, $0.notes, $0.createdAt, $0.modifiedAt] }))
+        }
+        if !assessments.isEmpty {
+            files.append(csvFile("data/manual-assessments.csv",
+                headers: ["id", "timestamp", "category", "result", "created_at", "modified_at"],
+                rows: assessments.map { [$0.id, $0.timestamp, $0.category, $0.notes, $0.createdAt, $0.modifiedAt] }))
+        }
+        return files
     }
 
     static func createArchive(
@@ -270,6 +284,10 @@ enum PortableExportService {
           Medication events linked by medication_id.
         data/life-events.csv
           Journal and life events.
+        data/appointment-questions.csv (when recorded)
+          Saved questions. In JSON these are journalEvents with category Appointment Question.
+        data/manual-assessments.csv (when recorded)
+          Manually entered assessments. In JSON these are journalEvents with Assessment categories.
         data/report-markers.csv
           Patient-selected report markers linked by record_type and record_id.
 

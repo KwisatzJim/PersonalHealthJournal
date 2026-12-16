@@ -2,6 +2,62 @@ import Foundation
 import HealthKit
 import SwiftUI
 
+/// A missing key says nothing about whether the user granted access.
+/// Keep the bounds local to a single refresh, since permissions can change.
+struct HealthHistory {
+    let bounds: [HKObjectType: Date]
+
+    static func load(
+        _ lookup: () async throws -> [HKObjectType: Date]
+    ) async -> HealthHistory? {
+        do { return HealthHistory(bounds: try await lookup()) }
+        catch { return nil }
+    }
+
+    static func window(for range: StatisticsDateRange, earliest: Date?) -> StatisticsDateRange? {
+        let start = max(range.start, earliest ?? range.start)
+        guard start < range.end else { return nil }
+        return StatisticsDateRange(start: start, end: range.end)
+    }
+
+    // Don't treat an authorization cutoff partway through a night or day
+    // as evidence of shorter sleep or lower activity.
+    static func completeDays(
+        for range: StatisticsDateRange, earliest: Date?, calendar: Calendar = .autoupdatingCurrent
+    ) -> StatisticsDateRange? {
+        guard let clipped = window(for: range, earliest: earliest) else { return nil }
+        guard clipped != range else { return range }
+        if range.start == calendar.startOfDay(for: range.start) {
+            guard let day = calendar.dateInterval(of: .day, for: clipped.start) else { return nil }
+            return clipped.start == day.start ? clipped : window(for: range, earliest: day.end)
+        }
+        let boundary = calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: range.start)
+        if calendar.dateComponents([.hour, .minute, .second, .nanosecond], from: clipped.start) == boundary {
+            return clipped
+        }
+        guard let next = calendar.nextDate(
+            after: clipped.start, matching: boundary, matchingPolicy: .nextTime
+        ) else { return nil }
+        return window(for: range, earliest: next)
+    }
+
+    static func annotate(_ value: String?, limited: Bool) -> String? {
+        value.map { limited ? $0 + " (partial history)" : $0 }
+    }
+
+    @MainActor
+    func value(
+        for type: HKObjectType, in range: StatisticsDateRange, daily: Bool = false,
+        read: (StatisticsDateRange) async -> String?
+    ) async -> String? {
+        let earliest = bounds[type]
+        let allowed = daily ? Self.completeDays(for: range, earliest: earliest)
+                            : Self.window(for: range, earliest: earliest)
+        guard let allowed else { return nil }
+        return Self.annotate(await read(allowed), limited: allowed != range)
+    }
+}
+
 struct HealthMetricSummary: Identifiable, Equatable {
     let id: String
     let section: String
@@ -25,13 +81,15 @@ struct HealthDataAvailability: Identifiable, Equatable {
     let label: String
     let count: Int
     let unit: Unit
+    var limited = false
 
     var valueText: String {
-        guard count > 0 else { return "No data" }
-        return switch unit {
+        guard count > 0 else { return limited ? "No data (limited history)" : "No data" }
+        let text = switch unit {
         case .days: count == 1 ? "1 day" : "\(count) days"
         case .readings: count == 1 ? "1 reading" : "\(count) readings"
         }
+        return limited ? text + " (partial history)" : text
     }
 }
 
@@ -48,6 +106,213 @@ struct HealthTrendMetric: Identifiable, Equatable {
     let label: String
     let currentValue: String?
     let previousValue: String?
+}
+
+enum HealthComparisonMetric: String, CaseIterable, Identifiable {
+    case sleep, steps, exercise, restingHeartRate, hrv, walkingSpeed, walkingSteadiness
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .sleep: "Prior-Night Sleep"
+        case .steps: "Steps"
+        case .exercise: "Exercise Time"
+        case .restingHeartRate: "Resting Heart Rate"
+        case .hrv: "Heart Rate Variability"
+        case .walkingSpeed: "Walking Speed"
+        case .walkingSteadiness: "Walking Steadiness"
+        }
+    }
+
+    fileprivate var quantityType: HKQuantityType? {
+        switch self {
+        case .sleep: nil
+        case .steps: HKQuantityType(.stepCount)
+        case .exercise: HKQuantityType(.appleExerciseTime)
+        case .restingHeartRate: HKQuantityType(.restingHeartRate)
+        case .hrv: HKQuantityType(.heartRateVariabilitySDNN)
+        case .walkingSpeed: HKQuantityType(.walkingSpeed)
+        case .walkingSteadiness: HKQuantityType(.appleWalkingSteadiness)
+        }
+    }
+
+    fileprivate var unit: HKUnit {
+        switch self {
+        case .sleep, .exercise: .minute()
+        case .steps: .count()
+        case .restingHeartRate: HKUnit.count().unitDivided(by: .minute())
+        case .hrv: .secondUnit(with: .milli)
+        case .walkingSpeed: HKUnit.mile().unitDivided(by: .hour())
+        case .walkingSteadiness: .percent()
+        }
+    }
+
+    fileprivate var usesDailyTotal: Bool { self == .steps || self == .exercise }
+
+    func format(_ value: Double) -> String {
+        guard value.isFinite, value >= 0 else { return "Unavailable" }
+        let number = value.formatted(.number.precision(.fractionLength(0...1)))
+        switch self {
+        case .sleep:
+            if value < Double(Int.max) { return durationText(value) }
+            return number + " min"
+        case .steps: return number + " steps"
+        case .exercise: return number + " min"
+        case .restingHeartRate: return number + " bpm"
+        case .hrv: return number + " ms"
+        case .walkingSpeed: return number + " mph"
+        case .walkingSteadiness: return number + "%"
+        }
+    }
+}
+
+struct HealthComparisonSeries {
+    /// Each key is the start of a local calendar day.
+    let values: [Date: Double]
+    let limited: Bool
+
+    struct QuantityReading {
+        let quantity: HKQuantity
+        let interval: DateInterval
+    }
+
+    static func window(
+        for metric: HealthComparisonMetric, in range: StatisticsDateRange, earliest: Date?,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> StatisticsDateRange? {
+        if metric == .sleep {
+            let sleep = SleepHistory.window(for: range, calendar: calendar)
+            return HealthHistory.completeDays(for: sleep, earliest: earliest, calendar: calendar)
+        }
+        guard let clipped = HealthHistory.window(for: range, earliest: earliest) else { return nil }
+        if clipped == range { return range }
+        let day = calendar.startOfDay(for: clipped.start)
+        if day == clipped.start { return clipped }
+        guard let nextDay = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
+        return HealthHistory.window(for: range, earliest: calendar.startOfDay(for: nextDay))
+    }
+
+    static func dailyAverages(
+        samples: [HKQuantitySample], seriesReadings: [QuantityReading] = [],
+        metric: HealthComparisonMetric, in range: StatisticsDateRange,
+        earliest: Date? = nil, calendar: Calendar = .autoupdatingCurrent
+    ) -> [Date: Double] {
+        guard let type = metric.quantityType, !metric.usesDailyTotal else { return [:] }
+        let unit = metric.unit
+        var byDay: [Date: (sum: Double, count: Int)] = [:]
+        let singleReadings = samples.compactMap { sample -> QuantityReading? in
+            guard sample.quantityType == type, sample.count == 1 else { return nil }
+            return QuantityReading(quantity: sample.quantity, interval: DateInterval(start: sample.startDate, end: sample.endDate))
+        }
+        // A multi-day estimate belongs to its completion date only. Do not
+        // carry it forward or attribute it to days before it was available.
+        for reading in singleReadings + seriesReadings where range.contains(reading.interval.end) {
+            if let earliest, reading.interval.start < earliest { continue }
+            guard reading.quantity.is(compatibleWith: unit) else { continue }
+            let raw = reading.quantity.doubleValue(for: unit)
+            guard raw.isFinite, raw >= 0, metric != .restingHeartRate || raw > 0 else { continue }
+            let value = metric == .walkingSteadiness ? HealthKitService.displayValue(raw, healthKitUnit: "%") : raw
+            let day = calendar.startOfDay(for: reading.interval.end)
+            byDay[day, default: (0, 0)].sum += value
+            byDay[day, default: (0, 0)].count += 1
+        }
+        return byDay.compactMapValues { data in
+            let average = data.sum / Double(data.count)
+            return average.isFinite ? average : nil
+        }
+    }
+
+    static func priorNightSleep(
+        samples: [HKCategorySample], in window: StatisticsDateRange,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> [Date: Double] {
+        sleepValues(samples: samples, in: window, priorNightOnly: true, calendar: calendar)
+    }
+
+    static func sleepValues(
+        samples: [HKCategorySample], in window: StatisticsDateRange,
+        priorNightOnly: Bool, calendar: Calendar = .autoupdatingCurrent
+    ) -> [Date: Double] {
+        SleepHistory(samples: samples, window: window, calendar: calendar, untilNoon: priorNightOnly)
+            .dailyMinutes.mapValues(Double.init)
+    }
+}
+
+enum HealthComparisonError: LocalizedError {
+    case unavailable
+
+    var errorDescription: String? { "Apple Health is unavailable on this device." }
+}
+
+struct WeeklyHealth {
+    struct Day: Identifiable {
+        let date: Date
+        let value: String
+
+        var id: Date { date }
+    }
+
+    struct Metric: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        let limited: Bool
+        let days: [Day]
+    }
+
+    struct DatedHeartRate {
+        let date: Date
+        let beatsPerMinute: Double
+    }
+
+    let metrics: [Metric]
+
+    static func summarize(
+        sleep: SleepHistory?,
+        restingHeartRate: [DatedHeartRate],
+        sleepLimited: Bool,
+        restingHeartRateLimited: Bool,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> WeeklyHealth {
+        var metrics: [Metric] = []
+        if let sleep, let mean = sleep.averageMinutes {
+            let days = sleep.dailyMinutes.sorted { $0.key < $1.key }.map { date, minutes in
+                Day(date: date, value: durationText(Double(minutes)))
+            }
+            metrics.append(.init(
+                id: "sleep", label: "Average Sleep", value: durationText(mean),
+                limited: sleepLimited, days: days
+            ))
+        }
+
+        let readings = restingHeartRate.filter { $0.beatsPerMinute.isFinite && $0.beatsPerMinute > 0 }
+        let byDay = Dictionary(grouping: readings) { calendar.startOfDay(for: $0.date) }
+        // Each observed day contributes equally to the week's average.
+        let averages = byDay.mapValues { readings in
+            readings.reduce(0) { $0 + $1.beatsPerMinute } / Double(readings.count)
+        }
+        if !averages.isEmpty {
+            let mean = averages.values.reduce(0, +) / Double(averages.count)
+            let days = averages.sorted { $0.key < $1.key }.map { date, average in
+                Day(date: date, value: heartRateText(average))
+            }
+            metrics.append(.init(
+                id: "restingHR", label: "Average Resting Heart Rate", value: heartRateText(mean),
+                limited: restingHeartRateLimited, days: days
+            ))
+        }
+        return WeeklyHealth(metrics: metrics)
+    }
+
+    private static func heartRateText(_ value: Double) -> String {
+        "\(value.formatted(.number.precision(.fractionLength(1)))) bpm"
+    }
+}
+
+private func durationText(_ minutes: Double) -> String {
+    let rounded = Int(minutes.rounded())
+    return rounded >= 60 ? "\(rounded / 60) hr \(rounded % 60) min" : "\(rounded) min"
 }
 
 struct HealthKitSymptomMapping: Equatable {
@@ -85,6 +350,8 @@ final class HealthKitService: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isLoadingAvailability = false
     @Published private(set) var isLoadingTrends = false
+    @Published private(set) var historyUnavailable = false
+    let historyWarning = "Couldn’t check Apple Health history limits. Try again later."
 
     private let healthStore = HKHealthStore()
     private let writtenSymptomIDsKey = "writtenHealthKitSymptomEpisodeIDs"
@@ -104,13 +371,15 @@ final class HealthKitService: ObservableObject {
         "Respiratory Rate", "Time in Daylight", "Mindful Minutes", "Walking Mobility"
     ]
 
-    private var asleepValues: Set<Int> {
-        [
-            HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue,
-            HKCategoryValueSleepAnalysis.asleepCore.rawValue,
-            HKCategoryValueSleepAnalysis.asleepDeep.rawValue,
-            HKCategoryValueSleepAnalysis.asleepREM.rawValue
-        ]
+    private func historyLimits(for types: Set<HKObjectType>? = nil) async -> HealthHistory? {
+        if #available(iOS 27.0, *) {
+            let history = await HealthHistory.load {
+                try await healthStore.earliestAuthorizedSampleDate(for: types ?? dataTypes)
+            }
+            if !Task.isCancelled { historyUnavailable = history == nil }
+            return history
+        }
+        return HealthHistory(bounds: [:])
     }
 
     func requestAccessAndLoad() async {
@@ -319,88 +588,97 @@ final class HealthKitService: ObservableObject {
         }
 
         let range = StatisticsDateRange.sevenDays(endingOn: .now)
+        guard let history = await historyLimits() else {
+            snapshot = nil
+            statusMessage = historyWarning
+            return
+        }
         var metrics = [HealthMetricSummary]()
         metrics.append(.init(
             id: "sleep", section: "Sleep", label: "Time Asleep",
-            value: await categoryDuration(.sleepAnalysis, in: range, asleepOnly: true)
+            value: await sleepValue(in: range, history: history, average: false)
         ))
         metrics.append(.init(
             id: "stateOfMind", section: "Mental Health", label: "State of Mind",
-            value: await stateOfMindValue(in: range)
+            value: await stateOfMindValue(in: range, history: history)
         ))
 
         for definition in quantityDefinitions {
-            let number = try? await fetchQuantity(definition, in: range)
             metrics.append(.init(
                 id: definition.id,
                 section: definition.section,
                 label: definition.label,
-                value: number.flatMap(definition.format)
+                value: await quantityValue(definition, in: range, history: history)
             ))
         }
 
         metrics.append(.init(
             id: "workouts", section: "Activity", label: "Workouts",
-            value: await workoutValue(in: range)
+            value: await history.value(for: HKObjectType.workoutType(), in: range) { await workoutValue(in: $0) }
         ))
         metrics.append(.init(
             id: "mindful", section: "Other Signals", label: "Mindful Minutes",
-            value: await categoryDuration(.mindfulSession, in: range, asleepOnly: false)
+            value: await mindfulDuration(in: range, history: history)
         ))
 
         snapshot = .init(startDate: range.start, endDate: range.end, metrics: metrics)
         statusMessage = "Showing available Apple Health data from the last 7 days. Missing values remain missing."
     }
 
+    private func sleepMetric(in range: StatisticsDateRange, history: HealthHistory) async -> HealthMetricSummary {
+        HealthMetricSummary(
+            id: "sleep", section: "Sleep", label: "Average Sleep",
+            value: await sleepValue(in: range, history: history, average: true)
+        )
+    }
+
+    func sleepSnapshot(in range: StatisticsDateRange) async -> HealthKitSnapshot? {
+        guard isAvailable, let history = await historyLimits() else { return nil }
+        let metric = await sleepMetric(in: range, history: history)
+        return HealthKitSnapshot(startDate: range.start, endDate: range.end, metrics: [metric])
+    }
+
     func reportSnapshot(in range: StatisticsDateRange) async -> HealthKitSnapshot? {
-        guard isAvailable else { return nil }
+        guard isAvailable, let history = await historyLimits() else { return nil }
         var metrics = [
-            HealthMetricSummary(
-                id: "sleep",
-                section: "Sleep",
-                label: "Average Sleep",
-                value: await sleepAverageMinutes(in: range).map(durationText)
-            ),
+            await sleepMetric(in: range, history: history),
             HealthMetricSummary(
                 id: "stateOfMind",
                 section: "Mental Health",
                 label: "State of Mind",
-                value: await stateOfMindValue(in: range)
+                value: await stateOfMindValue(in: range, history: history)
             )
         ]
         metrics.append(HealthMetricSummary(
             id: "steps",
             section: "Activity",
             label: "Average Daily Steps",
-            value: await dailyQuantityAverage(.stepCount, unit: .count(), in: range).map {
-                $0.formatted(.number.precision(.fractionLength(0)))
-            }
+            value: await stepAverage(in: range, history: history)
         ))
         metrics.append(HealthMetricSummary(
             id: "exercise",
             section: "Activity",
             label: "Average Daily Exercise",
-            value: await dailyQuantityAverage(.appleExerciseTime, unit: .minute(), in: range).map(durationText)
+            value: await dailyQuantityAverage(.appleExerciseTime, unit: .minute(), in: range, history: history, format: durationText)
         ))
-        metrics.append(await reportQuantitySummary(id: "restingHR", in: range))
-        metrics.append(await reportQuantitySummary(id: "hrv", in: range))
-        metrics.append(await reportQuantitySummary(id: "weight", in: range))
+        metrics.append(await reportQuantitySummary(id: "restingHR", in: range, history: history))
+        metrics.append(await reportQuantitySummary(id: "hrv", in: range, history: history))
+        metrics.append(await reportQuantitySummary(id: "weight", in: range, history: history))
         return HealthKitSnapshot(startDate: range.start, endDate: range.end, metrics: metrics)
     }
 
     private func reportQuantitySummary(
         id: String,
-        in range: StatisticsDateRange
+        in range: StatisticsDateRange, history: HealthHistory
     ) async -> HealthMetricSummary {
         guard let definition = quantityDefinitions.first(where: { $0.id == id }) else {
             return HealthMetricSummary(id: id, section: "Other", label: id, value: nil)
         }
-        let number = try? await fetchQuantity(definition, in: range)
         return HealthMetricSummary(
             id: definition.id,
             section: definition.section,
             label: definition.label,
-            value: number.flatMap { $0 }.map(definition.format)
+            value: await quantityValue(definition, in: range, history: history)
         )
     }
 
@@ -411,39 +689,44 @@ final class HealthKitService: ObservableObject {
         }
 
         isLoadingAvailability = true
-        defer { isLoadingAvailability = false }
+        defer { if !Task.isCancelled { isLoadingAvailability = false } }
 
-        var results = [HealthDataAvailability]()
-        results.append(await dayAvailability(
-            id: "sleepDays", label: "Sleep", category: .sleepAnalysis,
-            in: range, asleepOnly: true
-        ))
+        guard let history = await historyLimits() else {
+            if !Task.isCancelled { availability = [] }
+            return
+        }
+        let sleep = await sleepData(in: range, history: history)
+        let sleepStart = SleepHistory.window(for: range).start
+        let sleepLimited = history.bounds[HKCategoryType(.sleepAnalysis)].map { $0 > sleepStart } ?? false
+        var results = [HealthDataAvailability(
+            id: "sleepDays", label: "Sleep", count: sleep?.summary.dayCount ?? 0, unit: .days, limited: sleepLimited
+        )]
         results.append(await quantityAvailability(
             id: "heartRateDays", label: "Heart Rate", identifier: .heartRate,
-            unit: .days, in: range
+            unit: .days, in: range, history: history
         ))
         results.append(await quantityAvailability(
             id: "hrvDays", label: "Heart Rate Variability",
-            identifier: .heartRateVariabilitySDNN, unit: .days, in: range
+            identifier: .heartRateVariabilitySDNN, unit: .days, in: range, history: history
         ))
-        results.append(await stateOfMindAvailability(in: range))
+        results.append(await stateOfMindAvailability(in: range, history: history))
         results.append(await quantityAvailability(
             id: "bloodPressureReadings", label: "Blood Pressure",
-            identifier: .bloodPressureSystolic, unit: .readings, in: range
+            identifier: .bloodPressureSystolic, unit: .readings, in: range, history: history
         ))
         results.append(await quantityAvailability(
             id: "stepDays", label: "Steps", identifier: .stepCount,
-            unit: .days, in: range
+            unit: .days, in: range, history: history
         ))
         results.append(await quantityAvailability(
             id: "weightReadings", label: "Weight", identifier: .bodyMass,
-            unit: .readings, in: range
+            unit: .readings, in: range, history: history
         ))
         results.append(await quantityAvailability(
             id: "oxygenReadings", label: "Oxygen Saturation",
-            identifier: .oxygenSaturation, unit: .readings, in: range
+            identifier: .oxygenSaturation, unit: .readings, in: range, history: history
         ))
-        availability = results
+        if !Task.isCancelled { availability = results }
     }
 
     func loadTimeline(for date: Date) async {
@@ -454,24 +737,32 @@ final class HealthKitService: ObservableObject {
 
         let calendar = Calendar.autoupdatingCurrent
         let start = calendar.startOfDay(for: date)
-        let end = calendar.date(byAdding: .day, value: 1, to: start)!
+        let end = calendar.dateInterval(of: .day, for: date)!.end
         let range = StatisticsDateRange(start: start, end: end)
-        let sleepRange = Self.sleepDayRange(endingOn: date, calendar: calendar)
+        guard let history = await historyLimits() else {
+            if !Task.isCancelled { timelineSummaries = [] }
+            return
+        }
         var summaries = [HealthTimelineSummary]()
 
-        if let sleep = await sleepTimelineSummary(in: sleepRange) { summaries.append(sleep) }
-        if let stateOfMind = await stateOfMindTimelineSummary(in: range) {
+        if let sleep = await sleepData(in: range, history: history), let timestamp = sleep.summary.lastEnd {
+            let value = durationText(Double(sleep.summary.totalMinutes))
+            summaries.append(.init(id: "health-sleep", timestamp: timestamp, title: "Sleep", detail: value))
+        }
+        if #available(iOS 18.0, *),
+           let allowed = HealthHistory.window(for: range, earliest: history.bounds[HKObjectType.stateOfMindType()]),
+           let stateOfMind = await stateOfMindTimelineSummary(in: allowed) {
             summaries.append(stateOfMind)
         }
-        if let bloodPressure = await bloodPressureTimelineSummary(in: range) {
+        if let bloodPressure = await bloodPressureTimelineSummary(in: range, history: history) {
             summaries.append(bloodPressure)
         }
         if let weight = await latestQuantityTimelineSummary(
             id: "weight", title: "Weight", identifier: .bodyMass,
-            unit: HKUnit.pound(), digits: 1, suffix: "lb", in: range
+            unit: HKUnit.pound(), digits: 1, suffix: "lb", in: range, history: history
         ) { summaries.append(weight) }
 
-        timelineSummaries = summaries.sorted { $0.timestamp > $1.timestamp }
+        if !Task.isCancelled { timelineSummaries = summaries.sorted { $0.timestamp > $1.timestamp } }
     }
 
     /// Apple Health assigns an overnight sleep session to the day on which the
@@ -481,11 +772,11 @@ final class HealthKitService: ObservableObject {
         endingOn date: Date,
         calendar: Calendar = .autoupdatingCurrent
     ) -> StatisticsDateRange {
-        let dayStart = calendar.startOfDay(for: date)
-        let previousDay = calendar.date(byAdding: .day, value: -1, to: dayStart)!
-        let start = calendar.date(byAdding: .hour, value: 18, to: previousDay)!
-        let end = calendar.date(byAdding: .day, value: 1, to: start)!
-        return StatisticsDateRange(start: start, end: end)
+        SleepHistory.window(for: .lastDays(1, endingOn: date, calendar: calendar), calendar: calendar)
+    }
+
+    static func appleHealthDailySleepMinutes(stageDurations: [TimeInterval]) -> Int {
+        SleepHistory.roundedMinutes(stageDurations: stageDurations)
     }
 
     func loadTrends(in range: StatisticsDateRange) async {
@@ -493,69 +784,204 @@ final class HealthKitService: ObservableObject {
             trendMetrics = []
             return
         }
-
         isLoadingTrends = true
-        defer { isLoadingTrends = false }
+        defer { if !Task.isCancelled { isLoadingTrends = false } }
+        guard let history = await historyLimits() else {
+            if !Task.isCancelled { trendMetrics = [] }
+            return
+        }
         let previous = range.previousPeriod
-
-        trendMetrics = [
-            await trendMetric(
+        var results = [
+            HealthTrendMetric(
                 id: "sleep", section: "Sleep", label: "Average Sleep",
-                current: await sleepAverageMinutes(in: range),
-                previous: await sleepAverageMinutes(in: previous),
-                format: durationText
+                currentValue: await sleepValue(in: range, history: history, average: true),
+                previousValue: await sleepValue(in: previous, history: history, average: true)
             ),
-            await trendMetric(
+            HealthTrendMetric(
                 id: "steps", section: "Activity", label: "Average Daily Steps",
-                current: await dailyQuantityAverage(.stepCount, unit: .count(), in: range),
-                previous: await dailyQuantityAverage(.stepCount, unit: .count(), in: previous),
-                format: { $0.formatted(.number.precision(.fractionLength(0))) }
-            ),
-            await quantityTrendMetric(
-                id: "restingHR", section: "Cardiovascular", label: "Resting Heart Rate",
-                identifier: .restingHeartRate, unit: HKUnit.count().unitDivided(by: .minute()),
-                suffix: "bpm", digits: 1, in: range
-            ),
-            await quantityTrendMetric(
-                id: "hrv", section: "Cardiovascular", label: "Heart Rate Variability",
-                identifier: .heartRateVariabilitySDNN, unit: .secondUnit(with: .milli),
-                suffix: "ms", digits: 0, in: range
-            ),
-            await quantityTrendMetric(
-                id: "weight", section: "Body Measurements", label: "Average Weight",
-                identifier: .bodyMass, unit: .pound(), suffix: "lb", digits: 1, in: range
+                currentValue: await stepAverage(in: range, history: history),
+                previousValue: await stepAverage(in: previous, history: history)
             )
         ]
+        let trends = [
+            make("restingHR", "Cardiovascular", "Resting Heart Rate", .restingHeartRate, "count/min", .average, 1, "bpm"),
+            make("hrv", "Cardiovascular", "Heart Rate Variability", .heartRateVariabilitySDNN, "ms", .average, 0, "ms"),
+            make("weight", "Body Measurements", "Average Weight", .bodyMass, "lb", .average, 1, "lb")
+        ]
+        for definition in trends {
+            results.append(.init(
+                id: definition.id, section: definition.section, label: definition.label,
+                currentValue: await quantityValue(definition, in: range, history: history),
+                previousValue: await quantityValue(definition, in: previous, history: history)
+            ))
+        }
+        if !Task.isCancelled { trendMetrics = results }
     }
 
-    private func sleepTimelineSummary(
-        in range: StatisticsDateRange
-    ) async -> HealthTimelineSummary? {
-        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return nil }
-        let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
-        )
-        guard let samples = try? await categorySamples(type, predicate: predicate) else { return nil }
-        let asleep = samples.filter { asleepValues.contains($0.value) }
-        guard let timestamp = asleep.map(\.endDate).max() else { return nil }
-        let stageDurations = Dictionary(grouping: asleep, by: \.value).values.map { stage in
-            stage.reduce(0.0) { duration, sample in
-                duration + min(sample.endDate, range.end)
-                    .timeIntervalSince(max(sample.startDate, range.start))
+    /// Comparisons use the prior night. Recovery uses the same full sleep day as Home.
+    func comparisonSeries(
+        for metric: HealthComparisonMetric, in range: StatisticsDateRange
+    ) async throws -> HealthComparisonSeries {
+        try await dailySeries(for: metric, in: range, priorNightOnly: true)
+    }
+
+    func recoverySeries(
+        for metric: HealthComparisonMetric, in range: StatisticsDateRange
+    ) async throws -> HealthComparisonSeries {
+        try await dailySeries(for: metric, in: range, priorNightOnly: false)
+    }
+
+    private func dailySeries(
+        for metric: HealthComparisonMetric, in range: StatisticsDateRange, priorNightOnly: Bool
+    ) async throws -> HealthComparisonSeries {
+        guard isAvailable else { throw HealthComparisonError.unavailable }
+        let calendar = Calendar.current
+        let sleepType = HKCategoryType(.sleepAnalysis)
+        let quantityType = metric.quantityType
+        let type: HKObjectType = quantityType.map { $0 as HKObjectType } ?? sleepType
+        let earliest: Date?
+        if #available(iOS 27.0, *) {
+            earliest = try await healthStore.earliestAuthorizedSampleDate(for: [type])[type]
+        } else {
+            earliest = nil
+        }
+        try Task.checkCancellation()
+
+        let requestedStart = metric == .sleep ? SleepHistory.window(for: range, calendar: calendar).start : range.start
+        let limited = earliest.map { $0 > requestedStart } ?? false
+        guard let window = HealthComparisonSeries.window(
+            for: metric, in: range, earliest: earliest, calendar: calendar
+        ) else {
+            return HealthComparisonSeries(values: [:], limited: limited)
+        }
+
+        let values: [Date: Double]
+        do {
+            if let quantityType {
+                if metric.usesDailyTotal {
+                    values = try await dailyTotals(quantityType, unit: metric.unit, in: window, calendar: calendar)
+                } else {
+                    values = try await discreteDailyAverages(
+                        for: metric, in: window, earliest: earliest, calendar: calendar
+                    )
+                }
+            } else {
+                let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end, options: [])
+                let samples = try await categorySamples(sleepType, predicate: predicate)
+                values = HealthComparisonSeries.sleepValues(
+                    samples: samples, in: window, priorNightOnly: priorNightOnly, calendar: calendar
+                )
             }
+        } catch let error as HKError where error.code == .errorNoData {
+            return HealthComparisonSeries(values: [:], limited: limited)
         }
-        let minutes = Self.appleHealthDailySleepMinutes(stageDurations: stageDurations)
-        guard minutes > 0 else { return nil }
-        let value = durationText(Double(minutes))
-        return .init(id: "health-sleep", timestamp: timestamp, title: "Sleep", detail: value)
+        try Task.checkCancellation()
+        return HealthComparisonSeries(values: values, limited: limited)
     }
 
-    /// Apple Health rounds each asleep stage up to a whole minute before adding
-    /// the stages for its daily headline total.
-    static func appleHealthDailySleepMinutes(stageDurations: [TimeInterval]) -> Int {
-        stageDurations.reduce(0) { total, duration in
-            total + Int(ceil(duration / 60))
+    private func discreteDailyAverages(
+        for metric: HealthComparisonMetric, in window: StatisticsDateRange, earliest: Date?, calendar: Calendar
+    ) async throws -> [Date: Double] {
+        guard let type = metric.quantityType, !metric.usesDailyTotal else { return [:] }
+        let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end, options: [])
+        let samples = try await quantitySamples(type, predicate: predicate)
+        try Task.checkCancellation()
+        let seriesReadings = try await expandedReadings(for: type, samples: samples)
+        return HealthComparisonSeries.dailyAverages(
+            samples: samples, seriesReadings: seriesReadings, metric: metric,
+            in: window, earliest: earliest, calendar: calendar
+        )
+    }
+
+    private func expandedReadings(
+        for type: HKQuantityType, samples: [HKQuantitySample]
+    ) async throws -> [HealthComparisonSeries.QuantityReading] {
+        let seriesIDs = Set(samples.lazy.filter { $0.count > 1 }.map(\.uuid))
+        guard !seriesIDs.isEmpty else { return [] }
+        let query = HKQuantitySeriesSampleQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: HKQuery.predicateForObjects(with: seriesIDs))
+        )
+        var readings: [HealthComparisonSeries.QuantityReading] = []
+        for try await entry in query.results(for: healthStore) {
+            try Task.checkCancellation()
+            readings.append(.init(quantity: entry.quantity, interval: entry.dateInterval))
         }
+        return readings
+    }
+
+    private func dailyTotals(
+        _ type: HKQuantityType, unit: HKUnit, in range: StatisticsDateRange, calendar: Calendar
+    ) async throws -> [Date: Double] {
+        let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: [])
+        let query = HKStatisticsCollectionQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: predicate),
+            options: .cumulativeSum,
+            anchorDate: range.end,
+            intervalComponents: DateComponents(calendar: calendar, timeZone: calendar.timeZone, day: 1)
+        )
+        // Let HealthKit combine samples from multiple sources before summing each day.
+        let results = try await query.result(for: healthStore)
+        var values: [Date: Double] = [:]
+        results.enumerateStatistics(from: range.start, to: range.end) { statistics, _ in
+            guard range.contains(statistics.startDate),
+                  let total = statistics.sumQuantity()?.doubleValue(for: unit),
+                  total.isFinite, total >= 0 else { return }
+            values[calendar.startOfDay(for: statistics.startDate)] = total
+        }
+        return values
+    }
+
+    /// Only reads measurements the user already shares with the journal.
+    func weeklyHealth(in range: StatisticsDateRange) async -> WeeklyHealth {
+        let sleepType = HKCategoryType(.sleepAnalysis)
+        let heartType = HKQuantityType(.restingHeartRate)
+        guard isAvailable,
+              let history = await historyLimits(for: [sleepType, heartType]),
+              !Task.isCancelled else {
+            return WeeklyHealth(metrics: [])
+        }
+        let calendar = Calendar.autoupdatingCurrent
+        let sleep = await sleepData(in: range, history: history, calendar: calendar)
+        var heartRate: [WeeklyHealth.DatedHeartRate] = []
+        let heartWindow = HealthHistory.completeDays(
+            for: range, earliest: history.bounds[heartType], calendar: calendar
+        )
+        if let heartWindow, !Task.isCancelled,
+           let daily = try? await discreteDailyAverages(
+               for: .restingHeartRate, in: heartWindow, earliest: history.bounds[heartType], calendar: calendar
+           ) {
+            heartRate = daily.map { .init(date: $0.key, beatsPerMinute: $0.value) }
+        }
+        return WeeklyHealth.summarize(
+            sleep: sleep?.summary,
+            restingHeartRate: heartRate,
+            sleepLimited: sleep?.limited ?? false,
+            restingHeartRateLimited: heartWindow != range,
+            calendar: calendar
+        )
+    }
+
+    private func sleepData(
+        in range: StatisticsDateRange, history: HealthHistory,
+        calendar: Calendar = .autoupdatingCurrent
+    ) async -> (summary: SleepHistory, limited: Bool)? {
+        let requested = SleepHistory.window(for: range, calendar: calendar)
+        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis),
+              let window = HealthHistory.completeDays(
+                  for: requested, earliest: history.bounds[type], calendar: calendar
+              ) else { return nil }
+        let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end, options: [])
+        guard let samples = try? await categorySamples(type, predicate: predicate) else { return nil }
+        return (SleepHistory(samples: samples, window: window, calendar: calendar), window != requested)
+    }
+
+    private func sleepValue(in range: StatisticsDateRange, history: HealthHistory, average: Bool) async -> String? {
+        guard let sleep = await sleepData(in: range, history: history),
+              let mean = sleep.summary.averageMinutes else { return nil }
+        let duration = durationText(average ? mean : Double(sleep.summary.totalMinutes))
+        let count = sleep.summary.dayCount
+        let value = duration + (count == 1 ? " · 1 day" : " · \(count) days")
+        return HealthHistory.annotate(value, limited: sleep.limited)
     }
 
     private func stateOfMindTimelineSummary(
@@ -563,7 +989,7 @@ final class HealthKitService: ObservableObject {
     ) async -> HealthTimelineSummary? {
         guard #available(iOS 18.0, *) else { return nil }
         let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
+            withStart: range.start, end: range.end, options: .strictStartDate
         )
         let states: [HKStateOfMind] = await withCheckedContinuation { continuation in
             let query = HKSampleQuery(
@@ -581,27 +1007,44 @@ final class HealthKitService: ObservableObject {
     }
 
     private func bloodPressureTimelineSummary(
-        in range: StatisticsDateRange
+        in range: StatisticsDateRange, history: HealthHistory
     ) async -> HealthTimelineSummary? {
-        guard let systolicType = HKObjectType.quantityType(forIdentifier: .bloodPressureSystolic),
-              let diastolicType = HKObjectType.quantityType(forIdentifier: .bloodPressureDiastolic) else {
-            return nil
-        }
+        let systolicType = HKQuantityType(.bloodPressureSystolic)
+        let diastolicType = HKQuantityType(.bloodPressureDiastolic)
+        let earliest = [history.bounds[systolicType], history.bounds[diastolicType]].compactMap { $0 }.max()
+        guard let allowed = HealthHistory.window(for: range, earliest: earliest) else { return nil }
         let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
+            withStart: allowed.start, end: allowed.end, options: .strictStartDate
         )
-        let systolic = (try? await quantitySamples(systolicType, predicate: predicate))?
-            .max { $0.endDate < $1.endDate }
-        let diastolic = (try? await quantitySamples(diastolicType, predicate: predicate))?
-            .max { $0.endDate < $1.endDate }
-        guard let systolic, let diastolic else { return nil }
+        // Read permission is granted for the two component quantity types.
+        let query = HKSampleQueryDescriptor(
+            predicates: [.correlation(type: HKCorrelationType(.bloodPressure), predicate: predicate)],
+            sortDescriptors: []
+        )
+        guard let readings = try? await query.result(for: healthStore) else { return nil }
+        return Self.latestBloodPressure(in: allowed, readings: readings)
+    }
+
+    static func latestBloodPressure(
+        in range: StatisticsDateRange, readings: [HKCorrelation]
+    ) -> HealthTimelineSummary? {
+        let systolicType = HKQuantityType(.bloodPressureSystolic)
+        let diastolicType = HKQuantityType(.bloodPressureDiastolic)
         let unit = HKUnit.millimeterOfMercury()
-        let top = systolic.quantity.doubleValue(for: unit).formatted(.number.precision(.fractionLength(0)))
-        let bottom = diastolic.quantity.doubleValue(for: unit).formatted(.number.precision(.fractionLength(0)))
-        return .init(
-            id: "health-blood-pressure", timestamp: max(systolic.endDate, diastolic.endDate),
-            title: "Blood Pressure", detail: "\(top)/\(bottom) mmHg"
-        )
+        for reading in readings.sorted(by: { $0.endDate > $1.endDate }) {
+            guard range.contains(reading.startDate), range.contains(reading.endDate),
+                  let systolic = reading.objects(for: systolicType).first as? HKQuantitySample,
+                  let diastolic = reading.objects(for: diastolicType).first as? HKQuantitySample,
+                  range.contains(systolic.startDate), range.contains(systolic.endDate),
+                  range.contains(diastolic.startDate), range.contains(diastolic.endDate) else { continue }
+            let top = systolic.quantity.doubleValue(for: unit).formatted(.number.precision(.fractionLength(0)))
+            let bottom = diastolic.quantity.doubleValue(for: unit).formatted(.number.precision(.fractionLength(0)))
+            return .init(
+                id: "health-blood-pressure", timestamp: reading.endDate,
+                title: "Blood Pressure", detail: "\(top)/\(bottom) mmHg"
+            )
+        }
+        return nil
     }
 
     private func latestQuantityTimelineSummary(
@@ -611,11 +1054,12 @@ final class HealthKitService: ObservableObject {
         unit: HKUnit,
         digits: Int,
         suffix: String,
-        in range: StatisticsDateRange
+        in requested: StatisticsDateRange, history: HealthHistory
     ) async -> HealthTimelineSummary? {
-        guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return nil }
+        guard let type = HKObjectType.quantityType(forIdentifier: identifier),
+              let range = HealthHistory.window(for: requested, earliest: history.bounds[type]) else { return nil }
         let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
+            withStart: range.start, end: range.end, options: .strictStartDate
         )
         guard let sample = (try? await quantitySamples(type, predicate: predicate))?
             .max(by: { $0.endDate < $1.endDate }) else { return nil }
@@ -624,86 +1068,38 @@ final class HealthKitService: ObservableObject {
         return .init(id: "health-\(id)", timestamp: sample.endDate, title: title, detail: "\(value) \(suffix)")
     }
 
-    private func sleepAverageMinutes(in range: StatisticsDateRange) async -> Double? {
-        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else { return nil }
-        let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
-        )
-        guard let samples = try? await categorySamples(type, predicate: predicate) else { return nil }
-        let asleep = samples.filter { asleepValues.contains($0.value) }
-        let days = uniqueDayCount(asleep.map(\.startDate), in: range)
-        guard days > 0 else { return nil }
-        let minutes = asleep.reduce(0.0) { total, sample in
-            total + min(sample.endDate, range.end).timeIntervalSince(max(sample.startDate, range.start)) / 60
+    private func quantityValue(
+        _ definition: QuantityDefinition, in range: StatisticsDateRange, history: HealthHistory
+    ) async -> String? {
+        await history.value(for: definition.type, in: range) { allowed in
+            guard let number = try? await fetchQuantity(definition, in: allowed) else { return nil }
+            return definition.format(number)
         }
-        return minutes / Double(days)
+    }
+
+    private func stepAverage(in range: StatisticsDateRange, history: HealthHistory) async -> String? {
+        await dailyQuantityAverage(.stepCount, unit: .count(), in: range, history: history) {
+            $0.formatted(.number.precision(.fractionLength(0)))
+        }
     }
 
     private func dailyQuantityAverage(
-        _ identifier: HKQuantityTypeIdentifier,
-        unit: HKUnit,
-        in range: StatisticsDateRange
-    ) async -> Double? {
+        _ identifier: HKQuantityTypeIdentifier, unit: HKUnit, in range: StatisticsDateRange,
+        history: HealthHistory, format: (Double) -> String
+    ) async -> String? {
         guard let type = HKObjectType.quantityType(forIdentifier: identifier) else { return nil }
-        let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
-        )
-        guard let samples = try? await quantitySamples(type, predicate: predicate), !samples.isEmpty else {
-            return nil
+        return await history.value(for: type, in: range, daily: true) { allowed in
+            guard let totals = try? await dailyTotals(type, unit: unit, in: allowed, calendar: .autoupdatingCurrent),
+                  let average = Self.averageDailyTotals(totals) else {
+                return nil
+            }
+            return format(average)
         }
-        let calendar = Calendar.autoupdatingCurrent
-        let totals = Dictionary(grouping: samples) { calendar.startOfDay(for: $0.startDate) }
-            .mapValues { $0.reduce(0) { $0 + $1.quantity.doubleValue(for: unit) } }
+    }
+
+    static func averageDailyTotals(_ totals: [Date: Double]) -> Double? {
+        guard !totals.isEmpty else { return nil }
         return totals.values.reduce(0, +) / Double(totals.count)
-    }
-
-    private func quantityTrendMetric(
-        id: String,
-        section: String,
-        label: String,
-        identifier: HKQuantityTypeIdentifier,
-        unit: HKUnit,
-        suffix: String,
-        digits: Int,
-        in range: StatisticsDateRange
-    ) async -> HealthTrendMetric {
-        guard let type = HKObjectType.quantityType(forIdentifier: identifier) else {
-            return .init(id: id, section: section, label: label, currentValue: nil, previousValue: nil)
-        }
-        let definition = QuantityDefinition(
-            id: id, section: section, label: label, type: type, unit: unit,
-            aggregation: .average, format: { _ in "" }
-        )
-        let current = try? await fetchQuantity(definition, in: range)
-        let previous = try? await fetchQuantity(definition, in: range.previousPeriod)
-        let format: (Double) -> String = {
-            let number = $0.formatted(.number.precision(.fractionLength(digits)))
-            return "\(number) \(suffix)"
-        }
-        return .init(
-            id: id, section: section, label: label,
-            currentValue: current.flatMap { $0 }.map(format),
-            previousValue: previous.flatMap { $0 }.map(format)
-        )
-    }
-
-    private func trendMetric(
-        id: String,
-        section: String,
-        label: String,
-        current: Double?,
-        previous: Double?,
-        format: (Double) -> String
-    ) async -> HealthTrendMetric {
-        .init(
-            id: id, section: section, label: label,
-            currentValue: current.map(format), previousValue: previous.map(format)
-        )
-    }
-
-    private func durationText(_ minutes: Double) -> String {
-        let rounded = Int(minutes.rounded())
-        return rounded >= 60 ? "\(rounded / 60) hr \(rounded % 60) min" : "\(rounded) min"
     }
 
     private var dataTypes: Set<HKObjectType> {
@@ -769,7 +1165,7 @@ final class HealthKitService: ObservableObject {
         in range: StatisticsDateRange
     ) async throws -> Double? {
         let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
+            withStart: range.start, end: range.end, options: .strictStartDate
         )
         if definition.aggregation == .sum {
             return try await withCheckedThrowingContinuation { continuation in
@@ -814,19 +1210,20 @@ final class HealthKitService: ObservableObject {
         }
     }
 
-    private func categoryDuration(
-        _ identifier: HKCategoryTypeIdentifier,
-        in range: StatisticsDateRange,
-        asleepOnly: Bool
-    ) async -> String? {
-        guard let type = HKObjectType.categoryType(forIdentifier: identifier) else { return nil }
+    private func mindfulDuration(in range: StatisticsDateRange, history: HealthHistory) async -> String? {
+        guard let type = HKObjectType.categoryType(forIdentifier: .mindfulSession) else { return nil }
+        return await history.value(for: type, in: range) { allowed in
+            await categoryDuration(type, in: allowed)
+        }
+    }
+
+    private func categoryDuration(_ type: HKCategoryType, in range: StatisticsDateRange) async -> String? {
         let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: [])
         let samples: [HKCategorySample]
         do { samples = try await categorySamples(type, predicate: predicate) }
         catch { return nil }
 
         let intervals = samples
-            .filter { !asleepOnly || asleepValues.contains($0.value) }
             .map { (max($0.startDate, range.start), min($0.endDate, range.end)) }
             .filter { $0.0 < $0.1 }
             .sorted { $0.0 < $1.0 }
@@ -866,13 +1263,14 @@ final class HealthKitService: ObservableObject {
         label: String,
         identifier: HKQuantityTypeIdentifier,
         unit: HealthDataAvailability.Unit,
-        in range: StatisticsDateRange
+        in requested: StatisticsDateRange, history: HealthHistory
     ) async -> HealthDataAvailability {
-        guard let type = HKObjectType.quantityType(forIdentifier: identifier) else {
-            return .init(id: id, label: label, count: 0, unit: unit)
+        let type = HKQuantityType(identifier)
+        guard let range = HealthHistory.window(for: requested, earliest: history.bounds[type]) else {
+            return .init(id: id, label: label, count: 0, unit: unit, limited: true)
         }
         let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
+            withStart: range.start, end: range.end, options: .strictStartDate
         )
         let samples = (try? await quantitySamples(type, predicate: predicate)) ?? []
         let count: Int
@@ -882,42 +1280,20 @@ final class HealthKitService: ObservableObject {
         case .readings:
             count = samples.count
         }
-        return .init(id: id, label: label, count: count, unit: unit)
-    }
-
-    private func dayAvailability(
-        id: String,
-        label: String,
-        category: HKCategoryTypeIdentifier,
-        in range: StatisticsDateRange,
-        asleepOnly: Bool
-    ) async -> HealthDataAvailability {
-        guard let type = HKObjectType.categoryType(forIdentifier: category) else {
-            return .init(id: id, label: label, count: 0, unit: .days)
-        }
-        let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
-        )
-        var samples = (try? await categorySamples(type, predicate: predicate)) ?? []
-        if asleepOnly {
-            samples = samples.filter { asleepValues.contains($0.value) }
-        }
-        return .init(
-            id: id,
-            label: label,
-            count: uniqueDayCount(samples.map(\.startDate), in: range),
-            unit: .days
-        )
+        return .init(id: id, label: label, count: count, unit: unit, limited: range != requested)
     }
 
     private func stateOfMindAvailability(
-        in range: StatisticsDateRange
+        in requested: StatisticsDateRange, history: HealthHistory
     ) async -> HealthDataAvailability {
         guard #available(iOS 18.0, *) else {
             return .init(id: "stateOfMindDays", label: "State of Mind", count: 0, unit: .days)
         }
+        guard let range = HealthHistory.window(for: requested, earliest: history.bounds[HKObjectType.stateOfMindType()]) else {
+            return .init(id: "stateOfMindDays", label: "State of Mind", count: 0, unit: .days, limited: true)
+        }
         let predicate = HKQuery.predicateForSamples(
-            withStart: range.start, end: range.end, options: []
+            withStart: range.start, end: range.end, options: .strictStartDate
         )
         let dates: [Date] = await withCheckedContinuation { continuation in
             let query = HKSampleQuery(
@@ -930,7 +1306,7 @@ final class HealthKitService: ObservableObject {
         }
         return .init(
             id: "stateOfMindDays", label: "State of Mind",
-            count: uniqueDayCount(dates, in: range), unit: .days
+            count: uniqueDayCount(dates, in: range), unit: .days, limited: range != requested
         )
     }
 
@@ -942,7 +1318,7 @@ final class HealthKitService: ObservableObject {
     }
 
     private func workoutValue(in range: StatisticsDateRange) async -> String? {
-        let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: [])
+        let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
         return await withCheckedContinuation { continuation in
             let query = HKSampleQuery(
                 sampleType: HKObjectType.workoutType(), predicate: predicate,
@@ -958,9 +1334,16 @@ final class HealthKitService: ObservableObject {
         }
     }
 
-    private func stateOfMindValue(in range: StatisticsDateRange) async -> String? {
+    private func stateOfMindValue(in range: StatisticsDateRange, history: HealthHistory) async -> String? {
         guard #available(iOS 18.0, *) else { return nil }
-        let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: [])
+        return await history.value(for: HKObjectType.stateOfMindType(), in: range) { allowed in
+            await stateOfMindAverage(in: allowed)
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private func stateOfMindAverage(in range: StatisticsDateRange) async -> String? {
+        let predicate = HKQuery.predicateForSamples(withStart: range.start, end: range.end, options: .strictStartDate)
         return await withCheckedContinuation { continuation in
             let query = HKSampleQuery(
                 sampleType: HKObjectType.stateOfMindType(), predicate: predicate,
@@ -1013,6 +1396,16 @@ struct HealthDataView: View {
                 Text("Read Access")
             } footer: {
                 Text("Access is read-only. Measurements remain in Apple Health and are not copied into the journal database.")
+            }
+
+            Section {
+                NavigationLink("Laboratory Results") { LabResultsView() }
+                NavigationLink("Mobility & Fitness") { ExpandedHealthView() }
+                NavigationLink("Manual Assessments") { ManualAssessmentsView() }
+            } header: {
+                Text("Additional measurements")
+            } footer: {
+                Text("Choose individual Apple Health measurements or record an assessment in your journal without connecting Apple Health.")
             }
 
             if healthKit.isLoading {

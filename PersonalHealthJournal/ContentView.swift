@@ -314,6 +314,9 @@ private struct AIProviderAvailabilityView: View {
 }
 
 private struct HomeView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var today = Calendar.current.startOfDay(for: .now)
+    @State private var loadedDay: Date?
     @Query private var checkIns: [DailyCheckIn]
     @Query private var symptoms: [SymptomDefinition]
     @Query private var episodes: [SymptomEpisode]
@@ -362,6 +365,8 @@ private struct HomeView: View {
                 }
                 .controlSize(.large)
 
+                WeeklyInsightsView()
+
                 VStack(alignment: .leading, spacing: 12) {
                     Text("TODAY")
                         .font(.headline)
@@ -396,8 +401,19 @@ private struct HomeView: View {
             .padding()
         }
         .navigationTitle("Personal Health Journal")
-        .task {
-            await healthKit.loadTimeline(for: .now)
+        .onAppear { today = Calendar.current.startOfDay(for: .now) }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            today = Calendar.current.startOfDay(for: .now)
+        }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { today = Calendar.current.startOfDay(for: .now) }
+        }
+        .task(id: scenePhase == .active ? today : nil) {
+            loadedDay = nil
+            guard scenePhase == .active else { return }
+            let requestedDay = today
+            await healthKit.loadTimeline(for: requestedDay)
+            if !Task.isCancelled { loadedDay = requestedDay }
         }
     }
 
@@ -470,7 +486,7 @@ private struct HomeView: View {
             )
         }
 
-        for summary in healthKit.timelineSummaries {
+        for summary in healthKit.timelineSummaries where scenePhase == .active && loadedDay == today {
             items.append(
                 TodayTimelineItem(
                     id: summary.id,

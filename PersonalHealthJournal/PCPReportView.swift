@@ -19,9 +19,11 @@ struct PCPReportView: View {
         byAdding: .day, value: -29, to: Calendar.autoupdatingCurrent.startOfDay(for: .now)
     )!
     @State private var customEnd = Date.now
+    @Environment(\.scenePhase) private var scenePhase
     @State private var healthSnapshot: HealthKitSnapshot?
     @State private var isLoadingHealth = false
     @State private var aiNarrative: String?
+    @State private var labs = LabSelection()
 
     var body: some View {
         List {
@@ -31,20 +33,23 @@ struct PCPReportView: View {
             symptomSection
             functioningSection
             healthSection
+            ReportLabsSection(range: dateRange, selection: $labs)
             medicationSection
             markedObservationsSection
             exportSection
         }
         .navigationTitle("Primary Care Report")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: refreshKey) {
+        .task(id: scenePhase == .active ? dateRange : nil) {
+            healthSnapshot = nil
+            guard scenePhase == .active else { return }
             isLoadingHealth = true
             let snapshot = await healthKit.reportSnapshot(in: dateRange)
             guard !Task.isCancelled else { return }
             healthSnapshot = snapshot
             isLoadingHealth = false
         }
-        .onChange(of: refreshKey) { _, _ in aiNarrative = nil }
+        .onChange(of: dateRange) { _, _ in aiNarrative = nil }
     }
 
     private var dateRangeSection: some View {
@@ -196,7 +201,7 @@ struct PCPReportView: View {
         Section {
             ReportPDFExportButton(document: .from(
                 report: report, dateRange: reportDateRangeText, aiNarrative: aiNarrative
-            ))
+            ).addingLabs(labs.results(in: dateRange)))
         } footer: {
             Text("The PDF is generated locally, then opened in Apple's Share Sheet.")
         }
@@ -217,7 +222,7 @@ struct PCPReportView: View {
                 journalEvents: journalEvents,
                 reportMarkers: reportMarkers
             ),
-            authorizedHealthKitSnapshot: healthSnapshot
+            authorizedHealthKitSnapshot: scenePhase == .active ? healthSnapshot : nil
         )
     }
 
@@ -236,12 +241,12 @@ struct PCPReportView: View {
         case .sinceLastAppointment:
             return StatisticsDateRange(
                 start: calendar.startOfDay(for: lastAppointmentDate),
-                end: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: .now))!
+                end: calendar.dateInterval(of: .day, for: .now)!.end
             )
         case .custom:
             return StatisticsDateRange(
                 start: calendar.startOfDay(for: customStart),
-                end: calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: customEnd))!
+                end: calendar.dateInterval(of: .day, for: customEnd)!.end
             )
         }
     }
@@ -250,7 +255,6 @@ struct PCPReportView: View {
     private var reportDateRangeText: String {
         "\(dateRange.start.formatted(date: .abbreviated, time: .omitted)) - \(inclusiveEnd.formatted(date: .abbreviated, time: .omitted))"
     }
-    private var refreshKey: String { "\(dateRange.start.timeIntervalSince1970)-\(dateRange.end.timeIntervalSince1970)" }
     private var lastAppointmentDate: Date {
         lastAppointmentTime == 0
             ? Calendar.autoupdatingCurrent.date(byAdding: .day, value: -30, to: .now)!

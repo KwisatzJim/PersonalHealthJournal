@@ -15,6 +15,99 @@ Choose **Log a Symptom**, select a symptom and severity, then tap **Save**. Each
 
 Trends shows individual ratings. Older entries retain their recorded updates and end dates. You can back up repeated entries and restore them with this version. Older versions may reject those backups because they checked for overlapping episodes.
 
+## Personal Health Insights
+
+On Home, tap **Personal Health Insights** to review the last seven completed days or the preceding seven. Today stays in the timeline until tomorrow. Tap a symptom, mental effort, medication changes or an Apple Health measure to see the dated records behind it.
+
+- Home highlights the symptom logged on the most days. Repeated logs count once toward the day total. Each available severity rating contributes to the average, including separate updates and positive Daily Check-In ratings.
+- Mental effort counts days marked “Significant difficulty” or “Had to stop activity.” Medication changes include logged starts, stops and dose changes.
+- Sleep and resting heart rate appear when readings are available. Each recorded day contributes equally. When Health groups multiple resting heart rate readings together, the journal uses each reading’s end date. A previous average appears alongside the current average only when both weeks have seven recorded days and neither has limited history.
+
+The summary runs locally without AI or new Health permissions. Missing entries do not mean you were symptom-free.
+
+## Recovery and Function
+
+Open **Trends → Recovery and Function**. Choose 7, 30, 90, 180 or 365 completed days to see the recent period beside the preceding period of the same length. Today is excluded. Each measure has its own scale, recorded-day count and average. Tap a measure to see its chart and expand **Daily values** for exact dates.
+
+- Cognition and neurological symptoms use the highest recorded severity for each symptom on each day. A check-in rating of zero counts. Unrecorded days stay blank.
+- Mental effort, impact on normal activities, mood, anxiety and energy each use their own check-in ratings. The description above each chart explains its scale.
+- Walking speed and steadiness use readings on the day each measurement ended. Time asleep includes naps in the full 6 p.m. to 6 p.m. sleep day. Manual assessment results remain separate from Health readings.
+- Medication starts, stops and dose changes appear as separate counts. Expand a change type to see the medication names and dates.
+
+The dashboard calculates a difference between averages only when both periods have readings every day and neither has a history restriction. The direction describes the recorded values. There is no overall recovery score. The dashboard works locally without AI and only reads Apple Health measurements already shared with the journal.
+
+## Ask about your journal
+
+Open **Reports → Ask About My Data** and type a question in English or tap an example. When **Answer from my journal** appears, the app can calculate the answer on your iPhone. Tap **Supporting records** to review the dates, recorded ratings and available symptom notes behind a finding.
+
+- “When did I first log dizziness?” searches all recorded dates. The answer gives the first journal record, which may be later than symptom onset.
+- “Which days did I log headaches between 2026-03-07 and 2026-03-09?” includes both dates. You can also ask about yesterday, last month or the past two weeks.
+- “How often did I log headaches last month?” shows distinct days and individual entries. Counts default to 30 days through today. Ask “How many times have I ever logged headaches?” to search the full journal.
+- “How have my headaches changed over the past three months?” compares average daily peak severity with the preceding period. Rolling change questions use completed days and default to 30 days. You can also ask about mood, energy, mental effort, functional impact or sleep duration.
+- “What changed after a dose change?” lets you pick a logged medication start, stop or dose change. The app compares up to 30 completed days on each side, excluding the event day and today. A difference cannot establish its cause.
+
+If a custom symptom shares a name with a measurement, use specific wording such as “Has my sleep duration improved?” or “When did I first log sleep?” The journal skips the local answer when both meanings fit.
+
+A check-in rating of zero counts for severity comparisons and is excluded from symptom occurrence counts. Missing days stay missing. A numerical difference requires complete daily coverage. Sleep answers use the full evening-to-evening Apple Health sleep day, including naps.
+
+Local calculations use structured records without reading free text for matches or calling an AI provider. For questions outside the supported wording, **Determine Relevant Data** prepares a separate analysis with a privacy preview. Its summaries cover two 30-day periods, and the reviewed excerpts may include older records. Check that the proposed data fits your question before continuing.
+
+## Compare symptoms and health
+
+Open **Trends → Compare Symptoms & Health**. Archived symptoms remain available for comparisons. Choose 7, 30 or 90 days, then select mood or a symptom and a factor. **Review paired days** shows each date and both values behind the averages.
+
+- The journal uses the highest recorded symptom severity on each date, including updates to older logs. A check-in rating of “None” counts as zero. A missing rating stays missing.
+- Journal comparisons include today. Compare mental effort, functional impact, stressful events, life events or logged medication starts, stops and dose changes. A day without a logged event may still have had one.
+- Apple Health comparisons use completed days. Choose prior-night sleep, steps, exercise time, resting heart rate, heart rate variability, walking speed or walking steadiness. Prior-night sleep counts sleep from 6 p.m. the previous evening through noon on the rating date, excluding afternoon naps. Heart and mobility readings are paired on their end date. A multi-day walking steadiness estimate contributes to just one date.
+- Health comparisons use only dates with both a rating and a reading. The middle reading (median) separates lower from higher values. Equal displayed readings stay together. Check how many days support each average. One group alone cannot show a difference.
+
+These comparisons run locally. They describe associations and cannot establish what caused a symptom. To enable walking steadiness, use **Settings → Health Data → Mobility & Fitness**.
+
+## Mobility and fitness
+
+Open **Settings → Health Data → Mobility & Fitness**. Choose Walking Steadiness, Recorded Falls, Six-Minute Walk Distance, Cardio Fitness (VO₂ Max) or One-Minute Heart Rate Recovery. Tap **Request Read Access** for each measurement you want to share. The general Apple Health request stays unchanged.
+
+Choose 30, 90 or 365 days to review readings by start date, newest first. Each fall record shows its own count because records can overlap. This screen does not detect falls or send alerts. The app leaves these readings in Apple Health and shows when access limits the history available.
+
+## Manual assessments
+
+Choose **Log Event → Manual Assessments → Record an Assessment** or open Manual Assessments from Health Data. Select the assessment type and date, then type the result with its units. Tap a saved result to edit it or swipe to delete. You can also use **History → Filter → Assessments**. No Apple Health connection is required.
+
+Manual results stay separate from life events, reports and AI requests. They are included in encrypted backups and in unencrypted portable exports, including a separate `data/manual-assessments.csv` file. Backups containing assessments require this version or newer to restore. Older versions cannot distinguish these records from life events. Ordinary backups retain their previous format.
+
+## Apple Health sleep and history
+
+Each sleep day runs from 6 p.m. the previous evening to 6 p.m. on the displayed date. Sleep before and after midnight counts toward the same day. Overlapping records count once. Health Data shows total time asleep, while Trends and reports show the average across days with recorded sleep. The day count tells you how much data contributed.
+
+On iOS 27 or later, Apple Health can limit how far back the journal can read each measurement. “Partial history” means that limit shortened the selected period. Sleep, daily steps and daily exercise averages skip the first day if the limit cuts through it. Activity averages use Apple Health’s daily totals across sources. Home shows blood pressure only when both numbers belong to the same reading. Missing readings stay missing. Check the coverage of both periods before comparing them.
+
+The reviewed analysis option in Ask About My Data reads separate sleep summaries for the last 30 days and the preceding 30 days when the selected datasets include sleep. You can review both periods before continuing.
+
+## Laboratory results
+
+Open **Reports → Laboratory Results** or **Settings → Health Data → Laboratory Results**. Connect a participating healthcare provider in Apple Health, then tap **Request Lab Results Access** in the journal. This optional, read-only request is separate from other Health permissions. You can use the rest of the journal without connecting a provider.
+
+Search by test name or source. Each supported result shows its reported value, units when supplied, status, source, date information and reference ranges. A panel can contain several separately selectable results. The app displays the source information without interpreting results or converting units.
+
+- For a standalone PDF, check the results you want, tap **Review Selected Results**, then **Generate PDF**.
+- In **Appointment Preparation**, **Primary Care Report** or **Complete Report**, tap **Choose Lab Results**. Check individual results, review them and tap **Include in Report**. Review the selected results in the report before exporting.
+- Date-based reports use the source calendar day of a linked specimen collection when available, otherwise the observation date or start of the observation period. An issue date or the date Health received a record does not establish a collection date. Results without a usable day are available only in the standalone report.
+- Changing the report dates or sending the app to the background clears the lab selection. After an interruption, review your choices again before sharing.
+
+This feature reads supported FHIR Observation records. Some providers, record formats and regions may be unavailable. Check the original record in Health for missing details. Lab results stay in memory and are excluded from the journal database, backups, portable exports and AI requests. A PDF you choose to share or save contains the selected lab information.
+
+## Appointment preparation
+
+Open **Reports → Appointment Preparation** and set **Last visit**. The starting range is 30 days through today. You can choose a date or use a saved Primary Care or Psychiatry visit date. The visit day and today are included.
+
+- **Add Question** saves a question on your device. Tap its pencil to edit or delete it. Saved questions stay available across visits and also appear under **History → Filter → Appointment Questions**.
+- Choose symptoms, daily function, medication changes, recorded dose periods and life events. Ratings show the preceding period of equal length for context. A first positive rating is the first one recorded in this journal. Unrecorded days are excluded.
+- Turn on **Show Apple Health summaries** to review available measurements for these dates. This step uses existing access and is optional.
+- Select individual items or a whole section. Nothing starts checked. Selected event and medication notes appear in full. Changing the visit date keeps only your question selections.
+- Tap **Review Selection** to see exactly what will be included. Use **Back** to make changes or **Generate PDF** to open the iOS share sheet.
+
+Preparation runs on the device without AI. Saved questions stay out of other reports and AI requests. Encrypted backups containing questions require this version or newer. Unencrypted portable exports include them in the complete JSON and a separate `data/appointment-questions.csv` file.
+
 ## Report periods
 
 Choose **All** to cover the earliest journal entry through today. The Symptom and Life Events reports start with the first entry of their respective kind. With no entries, the range defaults to today. The usual summary and excerpt limits still apply to Psychiatry, Primary Care, and Complete reports.
@@ -55,7 +148,7 @@ Review the preview before tapping **Generate PDF**. The PDF includes every liste
 
 ## Current development status
 
-Implementation is complete through Phase 51.
+The original implementation plan is complete through Phase 51. The eight additional Apple Health and journal insights phases are implemented. See [the roadmap](ROADMAP.md) for the remaining physical iPhone checks.
 
 Completed Phase 51 — Migration and Regression Review:
 
@@ -148,6 +241,10 @@ Temporary portable ZIPs and report PDFs use iOS Complete File Protection. The ap
 - Eligible iOS 26 or later hardware with Apple Intelligence enabled for on-device Foundation Models. Because Apple updates the underlying model with operating-system releases, recheck representative prompts after major iOS updates.
 
 No third-party package dependency or cloud account is currently required.
+
+## Clinical records setup
+
+The app target includes the HealthKit Clinical Health Records capability and a Health Records usage description. Use a provisioning profile that supports this capability for a physical iPhone. Before App Store submission, verify the privacy policy URL and clinical-record disclosure. See [Apple’s Health Records setup](https://developer.apple.com/documentation/healthkit/accessing-health-records).
 
 ## Build and test
 

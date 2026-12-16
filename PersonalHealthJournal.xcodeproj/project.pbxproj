@@ -24,8 +24,31 @@
 		AE2409D3825844BB95302479 /* SymptomReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A07B719AC4C94248BD628054 /* SymptomReportView.swift */; };
 		B00000000000000000000001 /* StatisticsEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000011 /* StatisticsEngine.swift */; };
 		B00000000000000000000002 /* StatisticsEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000012 /* StatisticsEngineTests.swift */; };
+		B31F62380000000000000002 /* LabResultTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B31F62380000000000000012 /* LabResultTests.swift */; };
+		B31F62390000000000000002 /* LabReportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B31F62390000000000000012 /* LabReportTests.swift */; };
+		B31F62320000000000000002 /* JournalQuestionParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B31F62320000000000000012 /* JournalQuestionParserTests.swift */; };
+		B31F62330000000000000002 /* JournalAnswerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B31F62330000000000000012 /* JournalAnswerTests.swift */; };
+		B31F62340000000000000002 /* JournalMeasureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B31F62340000000000000012 /* JournalMeasureTests.swift */; };
 		C00000000000000000000001 /* TrendsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* TrendsView.swift */; };
 		D00000000000000000000001 /* HealthKitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00000000000000000000011 /* HealthKitService.swift */; };
+		A31F6223A000000000000001 /* SleepHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6223A000000000000011 /* SleepHistory.swift */; };
+		A31F6226A000000000000001 /* ExpandedHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6226A000000000000011 /* ExpandedHealth.swift */; };
+		A31F6227A000000000000001 /* ExpandedHealthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6227A000000000000011 /* ExpandedHealthView.swift */; };
+		A31F6229A000000000000001 /* ComparisonEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6229A000000000000011 /* ComparisonEngine.swift */; };
+		A31F6235A000000000000001 /* LabResult.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6235A000000000000011 /* LabResult.swift */; };
+		A31F6236A000000000000001 /* LabHealthService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6236A000000000000011 /* LabHealthService.swift */; };
+		A31F6237A000000000000001 /* LabResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6237A000000000000011 /* LabResultsView.swift */; };
+		A31F622FA000000000000001 /* JournalQuestionParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F622FA000000000000011 /* JournalQuestionParser.swift */; };
+		A31F6230A000000000000001 /* JournalAnswer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6230A000000000000011 /* JournalAnswer.swift */; };
+		A31F6231A000000000000001 /* JournalAnswerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6231A000000000000011 /* JournalAnswerView.swift */; };
+		A31F622CA000000000000001 /* AppointmentSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F622CA000000000000011 /* AppointmentSummary.swift */; };
+		A31F622DA000000000000001 /* AppointmentQuestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F622DA000000000000011 /* AppointmentQuestion.swift */; };
+		A31F622EA000000000000001 /* AppointmentPreparationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F622EA000000000000011 /* AppointmentPreparationView.swift */; };
+		A31F622AA000000000000001 /* RecoveryDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F622AA000000000000011 /* RecoveryDashboard.swift */; };
+		A31F622BA000000000000001 /* RecoveryDashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F622BA000000000000011 /* RecoveryDashboardView.swift */; };
+		A31F6228A000000000000001 /* ManualAssessment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6228A000000000000011 /* ManualAssessment.swift */; };
+		A31F6224A000000000000001 /* WeeklyInsights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6224A000000000000011 /* WeeklyInsights.swift */; };
+		A31F6225A000000000000001 /* WeeklyInsightsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A31F6225A000000000000011 /* WeeklyInsightsView.swift */; };
 		E00000000000000000000001 /* DataSourcesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E00000000000000000000011 /* DataSourcesView.swift */; };
 		F00000000000000000000001 /* ReportDataEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000011 /* ReportDataEngine.swift */; };
 		F00000000000000000000002 /* PsychiatryReportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000012 /* PsychiatryReportView.swift */; };
@@ -74,9 +97,32 @@
 		A42000000000000000000002 /* DeleteAllDataView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeleteAllDataView.swift; sourceTree = "<group>"; };
 		B00000000000000000000011 /* StatisticsEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsEngine.swift; sourceTree = "<group>"; };
 		B00000000000000000000012 /* StatisticsEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatisticsEngineTests.swift; sourceTree = "<group>"; };
+		B31F62380000000000000012 /* LabResultTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabResultTests.swift; sourceTree = "<group>"; };
+		B31F62390000000000000012 /* LabReportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabReportTests.swift; sourceTree = "<group>"; };
+		B31F62320000000000000012 /* JournalQuestionParserTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalQuestionParserTests.swift; sourceTree = "<group>"; };
+		B31F62330000000000000012 /* JournalAnswerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalAnswerTests.swift; sourceTree = "<group>"; };
+		B31F62340000000000000012 /* JournalMeasureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalMeasureTests.swift; sourceTree = "<group>"; };
 		B00000000000000000000013 /* PersonalHealthJournalTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PersonalHealthJournalTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C00000000000000000000011 /* TrendsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrendsView.swift; sourceTree = "<group>"; };
 		D00000000000000000000011 /* HealthKitService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitService.swift; sourceTree = "<group>"; };
+		A31F6223A000000000000011 /* SleepHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepHistory.swift; sourceTree = "<group>"; };
+		A31F6226A000000000000011 /* ExpandedHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandedHealth.swift; sourceTree = "<group>"; };
+		A31F6227A000000000000011 /* ExpandedHealthView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandedHealthView.swift; sourceTree = "<group>"; };
+		A31F6229A000000000000011 /* ComparisonEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComparisonEngine.swift; sourceTree = "<group>"; };
+		A31F6235A000000000000011 /* LabResult.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabResult.swift; sourceTree = "<group>"; };
+		A31F6236A000000000000011 /* LabHealthService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabHealthService.swift; sourceTree = "<group>"; };
+		A31F6237A000000000000011 /* LabResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabResultsView.swift; sourceTree = "<group>"; };
+		A31F622FA000000000000011 /* JournalQuestionParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalQuestionParser.swift; sourceTree = "<group>"; };
+		A31F6230A000000000000011 /* JournalAnswer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalAnswer.swift; sourceTree = "<group>"; };
+		A31F6231A000000000000011 /* JournalAnswerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalAnswerView.swift; sourceTree = "<group>"; };
+		A31F622CA000000000000011 /* AppointmentSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppointmentSummary.swift; sourceTree = "<group>"; };
+		A31F622DA000000000000011 /* AppointmentQuestion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppointmentQuestion.swift; sourceTree = "<group>"; };
+		A31F622EA000000000000011 /* AppointmentPreparationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppointmentPreparationView.swift; sourceTree = "<group>"; };
+		A31F622AA000000000000011 /* RecoveryDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryDashboard.swift; sourceTree = "<group>"; };
+		A31F622BA000000000000011 /* RecoveryDashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecoveryDashboardView.swift; sourceTree = "<group>"; };
+		A31F6228A000000000000011 /* ManualAssessment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualAssessment.swift; sourceTree = "<group>"; };
+		A31F6224A000000000000011 /* WeeklyInsights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyInsights.swift; sourceTree = "<group>"; };
+		A31F6225A000000000000011 /* WeeklyInsightsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeeklyInsightsView.swift; sourceTree = "<group>"; };
 		D00000000000000000000012 /* PersonalHealthJournal.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PersonalHealthJournal.entitlements; sourceTree = "<group>"; };
 		E00000000000000000000011 /* DataSourcesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataSourcesView.swift; sourceTree = "<group>"; };
 		F00000000000000000000011 /* ReportDataEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReportDataEngine.swift; sourceTree = "<group>"; };
@@ -140,6 +186,24 @@
 				B00000000000000000000011 /* StatisticsEngine.swift */,
 				C00000000000000000000011 /* TrendsView.swift */,
 				D00000000000000000000011 /* HealthKitService.swift */,
+				A31F6223A000000000000011 /* SleepHistory.swift */,
+				A31F6226A000000000000011 /* ExpandedHealth.swift */,
+				A31F6227A000000000000011 /* ExpandedHealthView.swift */,
+				A31F6229A000000000000011 /* ComparisonEngine.swift */,
+				A31F6235A000000000000011 /* LabResult.swift */,
+				A31F6236A000000000000011 /* LabHealthService.swift */,
+				A31F6237A000000000000011 /* LabResultsView.swift */,
+				A31F622FA000000000000011 /* JournalQuestionParser.swift */,
+				A31F6230A000000000000011 /* JournalAnswer.swift */,
+				A31F6231A000000000000011 /* JournalAnswerView.swift */,
+				A31F622CA000000000000011 /* AppointmentSummary.swift */,
+				A31F622DA000000000000011 /* AppointmentQuestion.swift */,
+				A31F622EA000000000000011 /* AppointmentPreparationView.swift */,
+				A31F622AA000000000000011 /* RecoveryDashboard.swift */,
+				A31F622BA000000000000011 /* RecoveryDashboardView.swift */,
+				A31F6228A000000000000011 /* ManualAssessment.swift */,
+				A31F6224A000000000000011 /* WeeklyInsights.swift */,
+				A31F6225A000000000000011 /* WeeklyInsightsView.swift */,
 				D00000000000000000000012 /* PersonalHealthJournal.entitlements */,
 				E00000000000000000000011 /* DataSourcesView.swift */,
 				F00000000000000000000011 /* ReportDataEngine.swift */,
@@ -180,6 +244,11 @@
 			isa = PBXGroup;
 			children = (
 				B00000000000000000000012 /* StatisticsEngineTests.swift */,
+				B31F62380000000000000012 /* LabResultTests.swift */,
+				B31F62390000000000000012 /* LabReportTests.swift */,
+				B31F62320000000000000012 /* JournalQuestionParserTests.swift */,
+				B31F62330000000000000012 /* JournalAnswerTests.swift */,
+				B31F62340000000000000012 /* JournalMeasureTests.swift */,
 			);
 			path = PersonalHealthJournalTests;
 			sourceTree = "<group>";
@@ -288,6 +357,24 @@
 				B00000000000000000000001 /* StatisticsEngine.swift in Sources */,
 				C00000000000000000000001 /* TrendsView.swift in Sources */,
 				D00000000000000000000001 /* HealthKitService.swift in Sources */,
+				A31F6223A000000000000001 /* SleepHistory.swift in Sources */,
+				A31F6226A000000000000001 /* ExpandedHealth.swift in Sources */,
+				A31F6227A000000000000001 /* ExpandedHealthView.swift in Sources */,
+				A31F6229A000000000000001 /* ComparisonEngine.swift in Sources */,
+				A31F6235A000000000000001 /* LabResult.swift in Sources */,
+				A31F6236A000000000000001 /* LabHealthService.swift in Sources */,
+				A31F6237A000000000000001 /* LabResultsView.swift in Sources */,
+				A31F622FA000000000000001 /* JournalQuestionParser.swift in Sources */,
+				A31F6230A000000000000001 /* JournalAnswer.swift in Sources */,
+				A31F6231A000000000000001 /* JournalAnswerView.swift in Sources */,
+				A31F622CA000000000000001 /* AppointmentSummary.swift in Sources */,
+				A31F622DA000000000000001 /* AppointmentQuestion.swift in Sources */,
+				A31F622EA000000000000001 /* AppointmentPreparationView.swift in Sources */,
+				A31F622AA000000000000001 /* RecoveryDashboard.swift in Sources */,
+				A31F622BA000000000000001 /* RecoveryDashboardView.swift in Sources */,
+				A31F6228A000000000000001 /* ManualAssessment.swift in Sources */,
+				A31F6224A000000000000001 /* WeeklyInsights.swift in Sources */,
+				A31F6225A000000000000001 /* WeeklyInsightsView.swift in Sources */,
 				E00000000000000000000001 /* DataSourcesView.swift in Sources */,
 				F00000000000000000000001 /* ReportDataEngine.swift in Sources */,
 				F00000000000000000000002 /* PsychiatryReportView.swift in Sources */,
@@ -317,6 +404,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				B00000000000000000000002 /* StatisticsEngineTests.swift in Sources */,
+				B31F62380000000000000002 /* LabResultTests.swift in Sources */,
+				B31F62390000000000000002 /* LabReportTests.swift in Sources */,
+				B31F62320000000000000002 /* JournalQuestionParserTests.swift in Sources */,
+				B31F62330000000000000002 /* JournalAnswerTests.swift in Sources */,
+				B31F62340000000000000002 /* JournalMeasureTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -447,6 +539,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Personal Health Journal";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
+				INFOPLIST_KEY_NSHealthClinicalHealthRecordsShareUsageDescription = "Personal Health Journal reads lab results so you can review them on this device and choose individual results for a PDF report.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -477,6 +570,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "Personal Health Journal";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.healthcare-fitness";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "Personal Health Journal uses Face ID to protect access when you enable the optional privacy lock.";
+				INFOPLIST_KEY_NSHealthClinicalHealthRecordsShareUsageDescription = "Personal Health Journal reads lab results so you can review them on this device and choose individual results for a PDF report.";
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "Personal Health Journal reads selected health measurements to show your recent summaries and trends.";
 				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "Personal Health Journal can save supported symptoms to Apple Health when you explicitly enable this setting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

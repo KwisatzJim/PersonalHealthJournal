@@ -27,13 +27,9 @@ struct StatisticsDateRange: Equatable {
         calendar: Calendar = .autoupdatingCurrent
     ) -> StatisticsDateRange {
         precondition(numberOfDays > 0)
-        let end = calendar.date(
-            byAdding: .day,
-            value: 1,
-            to: calendar.startOfDay(for: date)
-        )!
-        let start = calendar.date(byAdding: .day, value: -numberOfDays, to: end)!
-        return StatisticsDateRange(start: start, end: end)
+        let end = calendar.dateInterval(of: .day, for: date)!.end
+        let first = calendar.date(byAdding: .day, value: -numberOfDays, to: end)!
+        return StatisticsDateRange(start: calendar.startOfDay(for: first), end: end)
     }
 
     static func sevenDays(endingOn date: Date, calendar: Calendar = .autoupdatingCurrent) -> Self {
@@ -49,11 +45,27 @@ struct StatisticsDateRange: Equatable {
     }
 
     var previousPeriod: StatisticsDateRange {
-        let duration = end.timeIntervalSince(start)
-        return StatisticsDateRange(
-            start: start.addingTimeInterval(-duration),
-            end: start
-        )
+        previousPeriod(calendar: .autoupdatingCurrent)
+    }
+
+    func dayCount(calendar: Calendar) -> Int {
+        // Midnight can be skipped. Compare equivalent local times on both dates.
+        guard let first = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: start),
+              let last = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: end) else { return 0 }
+        return calendar.dateComponents([.day], from: first, to: last).day ?? 0
+    }
+
+    func previousPeriod(calendar: Calendar) -> StatisticsDateRange {
+        let days = dayCount(calendar: calendar)
+        if days > 0, start == calendar.startOfDay(for: start), end == calendar.startOfDay(for: end),
+           let previous = calendar.date(byAdding: .day, value: -days, to: start) {
+            return StatisticsDateRange(start: calendar.startOfDay(for: previous), end: start)
+        }
+        if days > 0, calendar.date(byAdding: .day, value: days, to: start) == end,
+           let previous = calendar.date(byAdding: .day, value: -days, to: start) {
+            return StatisticsDateRange(start: previous, end: start)
+        }
+        return StatisticsDateRange(start: start.addingTimeInterval(-end.timeIntervalSince(start)), end: start)
     }
 }
 
@@ -184,10 +196,7 @@ enum StatisticsEngine {
         in range: StatisticsDateRange,
         calendar: Calendar = .autoupdatingCurrent
     ) -> DataCompleteness {
-        let expectedDays = max(
-            0,
-            calendar.dateComponents([.day], from: range.start, to: range.end).day ?? 0
-        )
+        let expectedDays = max(0, range.dayCount(calendar: calendar))
         let recordedDays = symptomDayCount(
             timestamps: recordedDates,
             in: range,

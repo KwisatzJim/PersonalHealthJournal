@@ -4,6 +4,16 @@ import SwiftUI
 enum JournalEventCategory: String, CaseIterable, Identifiable {
     static let originalHistoricalNote = "Historical Note (Original)"
 
+    // These records share storage with journal events, but have their own
+    // editors and disclosure rules. Never treat them as ordinary notes.
+    static func isDedicatedRecord(_ category: String) -> Bool {
+        ManualAssessmentKind.matches(category) || AppointmentQuestion.matches(category)
+    }
+
+    static func isLifeEvent(_ category: String) -> Bool {
+        category != originalHistoricalNote && !isDedicatedRecord(category)
+    }
+
     case stressfulEvent
     case illness
     case injuryOrFall
@@ -76,6 +86,7 @@ enum JournalEventPersistence {
         patientMarkedForReport: Bool,
         modifiedAt: Date = .now
     ) {
+        guard !JournalEventCategory.isDedicatedRecord(event.category) else { return }
         event.timestamp = timestamp
         if event.category != JournalEventCategory.originalHistoricalNote {
             event.category = category.rawValue
@@ -107,7 +118,8 @@ struct LogEventView: View {
     }
 
     @Environment(\.modelContext) private var modelContext
-    @Query(sort: \JournalEvent.timestamp, order: .reverse) private var events: [JournalEvent]
+    @Query(sort: \JournalEvent.timestamp, order: .reverse) private var records: [JournalEvent]
+    private var events: [JournalEvent] { records.filter { !JournalEventCategory.isDedicatedRecord($0.category) } }
 
     @State private var showingNewEvent = false
     @State private var confirmationMessage: String?
@@ -149,6 +161,7 @@ struct LogEventView: View {
                 Button("Create Detailed Event", systemImage: "plus.circle") {
                     showingNewEvent = true
                 }
+                NavigationLink("Manual Assessments") { ManualAssessmentsView() }
             }
 
             Section("Saved Events") {
